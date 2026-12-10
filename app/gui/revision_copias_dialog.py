@@ -112,6 +112,7 @@ class RevisionCopiasDialog(QDialog):
     def __init__(self, casos):
         # Una ventana independiente se minimiza a la barra de tareas de Windows.
         super().__init__(None, Qt.WindowType.Window)
+        self.setWindowTitle("Visor de copias")
         self._densidad = fit_to_screen(self, 1100, 850)
         self._casos = casos
         self._caso = 0
@@ -133,12 +134,12 @@ class RevisionCopiasDialog(QDialog):
         self.siguiente = QPushButton("Siguiente")
         self.siguiente.clicked.connect(lambda: self._mover(1))
         self.atajos = QPushButton("Atajos")
-        navegacion.addWidget(self.anterior)
-        navegacion.addWidget(self.siguiente)
         self.progreso = QProgressBar()
         self.progreso.setAccessibleName("Progreso de la revisión")
         self.progreso.setRange(0, len(casos))
         navegacion.addWidget(self.progreso, 1)
+        navegacion.addWidget(self.anterior)
+        navegacion.addWidget(self.siguiente)
         navegacion.addWidget(self.atajos)
         layout.addLayout(navegacion)
         contenido = QHBoxLayout()
@@ -230,7 +231,8 @@ class RevisionCopiasDialog(QDialog):
         accesos = (
             (("Alt+Left",), "Alt + Izquierda", "Ir a la copia anterior", lambda: self._mover(-1)),
             (("Alt+Right",), "Alt + Derecha", "Ir a la copia siguiente", lambda: self._mover(1)),
-            (("Return", "Enter"), "Enter", "Conservar esta copia y avanzar", self._elegir_y_avanzar),
+            (("Return", "Enter"), "Enter", "Conservar esta copia y pasar a la siguiente bitácora",
+             self._elegir_y_avanzar),
         )
         self._atajos = []
         for teclas, rotulo, accion, ejecutar in accesos:
@@ -244,7 +246,7 @@ class RevisionCopiasDialog(QDialog):
 
     def _cargar(self, fila):
         correccion, self._vistas = self._casos[self._caso]
-        self.setWindowTitle(
+        self.progreso.setFormat(
             f"Bitácora {correccion.log_number} ({self._caso + 1} de {len(self._casos)})"
         )
         with QSignalBlocker(self.lista):
@@ -403,15 +405,17 @@ class RevisionCopiasDialog(QDialog):
         self.zoom.value_label.setText(f"{round(self._zoom * 100)}%")
 
     def _elegir(self, item):
-        if self._pendiente and self._validas[self._caso]:
-            self._decisiones[self._caso] = item.data(Qt.ItemDataRole.UserRole)
-            self._actualizar()
+        if not self._pendiente or not self._validas[self._caso]:
+            return False
+        self._decisiones[self._caso] = item.data(Qt.ItemDataRole.UserRole)
+        self._actualizar()
+        return True
 
     def _elegir_y_avanzar(self):
         item = self.lista.currentItem()
-        if item is not None:
-            self._elegir(item)
-            self._mover(1)
+        if item is not None and self._elegir(item) and self._caso + 1 < len(self._casos):
+            self._caso += 1
+            self._cargar_preferida(0)
 
     def _omitir(self):
         self._decisiones[self._caso] = None
@@ -445,6 +449,7 @@ class RevisionCopiasDialog(QDialog):
 
     def mostrar_avance(self, hechas, total):
         if not self._pendiente:
+            self.progreso.resetFormat()
             self.progreso.setAccessibleName("Progreso de la corrección")
             self.progreso.setToolTip(f"{hechas} de {total} bitácoras procesadas")
             self.progreso.setRange(0, max(1, total))

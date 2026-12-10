@@ -38,7 +38,7 @@ def _elegir(dialogo, fila):
                      pos=dialogo.lista.visualItemRect(item).center())
 
 
-def test_un_clic_elige_enter_avanza_y_anterior_permite_cambiar(app):
+def test_enter_conserva_la_visible_y_salta_a_la_siguiente_bitacora(app):
     primero = _caso("2008159", 2)
     segundo = _caso("2008160", 3)
     dialogo = RevisionCopiasDialog([primero, segundo])
@@ -47,24 +47,24 @@ def test_un_clic_elige_enter_avanza_y_anterior_permite_cambiar(app):
     dialogo.show()
     app.processEvents()
     assert [dialogo.lista.item(i).text() for i in range(2)] == ["1", "2"]
-    _elegir(dialogo, 0)
-    assert dialogo.lista.item(0).checkState() == Qt.CheckState.Checked
+    assert dialogo.windowTitle() == "Visor de copias"
+    assert dialogo.progreso.text() == "Bitácora 2008159 (1 de 2)"
     QTest.keyClick(dialogo.lista, Qt.Key.Key_Return)
-    assert dialogo.lista.currentRow() == 1
-    assert "se conserva la copia 1" in dialogo.datos_copia.text()
-    QTest.keyClick(dialogo.lista, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
-    assert "2008160" in dialogo.windowTitle()
+    assert dialogo.lista.currentRow() == 0
+    assert dialogo.progreso.text() == "Bitácora 2008160 (2 de 2)"
     assert dialogo.aplicar.isEnabled()
     assert dialogo.progreso.value() == 1
     assert respuestas == []
-    dialogo.lista.setCurrentRow(2)
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+    assert dialogo.lista.currentRow() == 1
     QTest.keyClick(dialogo.lista, Qt.Key.Key_Enter)
-    assert dialogo.lista.item(2).checkState() == Qt.CheckState.Checked
+    assert dialogo.lista.currentRow() == 1
+    assert dialogo.lista.item(1).checkState() == Qt.CheckState.Checked
+    assert "se conserva la copia 2" in dialogo.datos_copia.text()
     assert dialogo.progreso.value() == 2
-    for _ in range(2):
-        dialogo.anterior.click()
+    dialogo.anterior.click()
     QTest.keyClick(dialogo.lista, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
-    assert "2008159" in dialogo.windowTitle()
+    assert dialogo.progreso.text() == "Bitácora 2008159 (1 de 2)"
     assert dialogo.lista.currentRow() == 0
     assert dialogo.lista.item(0).checkState() == Qt.CheckState.Checked
     _elegir(dialogo, 1)
@@ -75,7 +75,7 @@ def test_un_clic_elige_enter_avanza_y_anterior_permite_cambiar(app):
     dialogo.accept()
     assert respuestas == [{
         id(primero[0]): SeleccionCopias("1", frozenset({"0"})),
-        id(segundo[0]): SeleccionCopias("2", frozenset({"0", "1"})),
+        id(segundo[0]): SeleccionCopias("1", frozenset({"0", "2"})),
     }]
 
 
@@ -92,6 +92,7 @@ def test_atajos_y_borrado_de_la_seleccion_parcial(app):
     assert dialogo.predeterminadas.text() == "Seleccionar primera copia para todas"
     dialogo.show()
     app.processEvents()
+    assert dialogo.progreso.x() < dialogo.anterior.x() < dialogo.siguiente.x() < dialogo.atajos.x()
     _elegir(dialogo, 1)
     dialogo.aplicar.click()
     assert respuestas == [{id(primero[0]): SeleccionCopias("1", frozenset({"0"}))}]
