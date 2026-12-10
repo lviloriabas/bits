@@ -109,6 +109,8 @@ class RevisionCopiasDialog(QDialog):
     cancelar = Signal()
     _imagen_cargada = Signal(object, QImage)
     ATAJOS = (
+        (("Left", "Up"), "Izquierda o Arriba", "Copia anterior de esta bitácora"),
+        (("Right", "Down"), "Derecha o Abajo", "Copia siguiente de esta bitácora"),
         (("Alt+Left",), "Alt + Izquierda", "Copia anterior"),
         (("Alt+Right",), "Alt + Derecha", "Copia siguiente"),
         (("Return", "Enter"), "Enter", "Conservar la copia y pasar a la siguiente bitácora"),
@@ -233,7 +235,13 @@ class RevisionCopiasDialog(QDialog):
         self._cargar(0)
 
     def _configurar_atajos(self):
-        acciones = (lambda: self._mover(-1), lambda: self._mover(1), self._elegir_y_avanzar)
+        acciones = (
+            lambda: self._mover_copia(-1),
+            lambda: self._mover_copia(1),
+            lambda: self._mover(-1),
+            lambda: self._mover(1),
+            self._elegir_y_avanzar,
+        )
         self._atajos = []
         for (teclas, _rotulo, _accion), ejecutar in zip(self.ATAJOS, acciones):
             for tecla in teclas:
@@ -315,13 +323,18 @@ class RevisionCopiasDialog(QDialog):
         self.lista.setIconSize(QSize(ancho - 2 * SPACE_M, alto))
         self.lista.setGridSize(QSize(ancho, alto + self.fontMetrics().height() + 3 * SPACE_S))
 
-    def _mover(self, paso):
+    def _mover_copia(self, paso):
+        if self._pendiente:
+            self.lista.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            self._mover(paso, cambiar_bitacora=False)
+
+    def _mover(self, paso, *, cambiar_bitacora=True):
         if not self._pendiente:
             return
         fila = self.lista.currentRow() + paso
         if 0 <= fila < self.lista.count():
             self.lista.setCurrentRow(fila)
-        elif 0 <= self._caso + paso < len(self._casos):
+        elif cambiar_bitacora and 0 <= self._caso + paso < len(self._casos):
             self._caso += paso
             self._cargar_preferida(0 if paso > 0 else -1)
 

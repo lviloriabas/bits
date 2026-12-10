@@ -82,6 +82,39 @@ def test_enter_conserva_la_visible_y_salta_a_la_siguiente_bitacora(app):
     }]
 
 
+def test_las_flechas_navegan_solo_las_copias_aunque_el_foco_este_en_un_boton(app):
+    primero = _caso("2008159", 3)
+    segundo = _caso("2008160", 2)
+    dialogo = RevisionCopiasDialog([primero, segundo])
+    dialogo.show()
+    dialogo.atajos.setFocus()
+    app.processEvents()
+
+    QTest.keyClick(dialogo.atajos, Qt.Key.Key_Right)
+    assert dialogo.lista.hasFocus()
+    assert dialogo.lista.currentRow() == 1
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Down)
+    assert dialogo.lista.currentRow() == 2
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Right)
+    assert dialogo.lista.currentRow() == 2
+    assert dialogo.progreso.text() == "2008159 (1 de 2) - 0%"
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Up)
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Left)
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Left)
+    assert dialogo.lista.currentRow() == 0
+    assert all(dialogo.lista.item(i).checkState() == Qt.CheckState.Unchecked for i in range(3))
+
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Right)
+    dialogo.atajos.setFocus()
+    QTest.keyClick(dialogo.atajos, Qt.Key.Key_Return)
+    assert dialogo.findChild(QDialog, "paginaAtajos") is None
+    assert dialogo.progreso.text() == "2008160 (2 de 2) - 50%"
+    assert dialogo.lista.currentRow() == 0
+    QTest.keyClick(dialogo.atajos, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+    assert dialogo.lista.currentRow() == 1
+    assert dialogo.lista.currentItem().checkState() == Qt.CheckState.Checked
+
+
 def test_atajos_y_borrado_de_la_seleccion_parcial(app):
     primero = _caso("2008159", 2)
     segundo = _caso("2008160", 2)
@@ -98,7 +131,9 @@ def test_atajos_y_borrado_de_la_seleccion_parcial(app):
     dialogo.atajos.click()
     pagina = dialogo.findChild(QDialog, "paginaAtajos")
     assert pagina.isVisible()
-    assert {"Enter", "Alt + Izquierda", "Alt + Derecha"} <= {r.text() for r in pagina.findChildren(QLabel)}
+    assert {
+        "Izquierda o Arriba", "Derecha o Abajo", "Enter", "Alt + Izquierda", "Alt + Derecha",
+    } <= {r.text() for r in pagina.findChildren(QLabel)}
     assert [b.text() for b in pagina.findChildren(QPushButton)] == ["Cerrar"]
     assert dialogo.lista.currentRow() == 0
     pagina.close()
