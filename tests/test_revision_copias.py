@@ -48,10 +48,12 @@ def test_enter_conserva_la_visible_y_salta_a_la_siguiente_bitacora(app):
     app.processEvents()
     assert [dialogo.lista.item(i).text() for i in range(2)] == ["1", "2"]
     assert dialogo.windowTitle() == "Visor de copias"
-    assert dialogo.progreso.text() == "Bitácora 2008159 (1 de 2)"
+    assert dialogo.progreso.text() == "2008159 (1 de 2) - 0%"
+    assert dialogo.datos_copia.text().splitlines()[1].startswith("2008159 - HP-9913CMP")
     QTest.keyClick(dialogo.lista, Qt.Key.Key_Return)
     assert dialogo.lista.currentRow() == 0
-    assert dialogo.progreso.text() == "Bitácora 2008160 (2 de 2)"
+    assert dialogo.progreso.text() == "2008160 (2 de 2) - 50%"
+    assert dialogo.datos_copia.text().splitlines()[1].startswith("2008160 - HP-9913CMP")
     assert dialogo.aplicar.isEnabled()
     assert dialogo.progreso.value() == 1
     assert respuestas == []
@@ -64,7 +66,7 @@ def test_enter_conserva_la_visible_y_salta_a_la_siguiente_bitacora(app):
     assert dialogo.progreso.value() == 2
     dialogo.anterior.click()
     QTest.keyClick(dialogo.lista, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
-    assert dialogo.progreso.text() == "Bitácora 2008159 (1 de 2)"
+    assert dialogo.progreso.text() == "2008159 (1 de 2) - 100%"
     assert dialogo.lista.currentRow() == 0
     assert dialogo.lista.item(0).checkState() == Qt.CheckState.Checked
     _elegir(dialogo, 1)
@@ -90,6 +92,7 @@ def test_atajos_y_borrado_de_la_seleccion_parcial(app):
         "Enter", "Alt + Izquierda", "Alt + Derecha",
     }
     assert dialogo.predeterminadas.text() == "Seleccionar primera copia para todas"
+    assert dialogo.aplicar.text() == "Eliminar duplicadas"
     dialogo.show()
     app.processEvents()
     assert dialogo.progreso.x() < dialogo.anterior.x() < dialogo.siguiente.x() < dialogo.atajos.x()

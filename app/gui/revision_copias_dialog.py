@@ -206,7 +206,7 @@ class RevisionCopiasDialog(QDialog):
         self.omitir.clicked.connect(self._omitir)
         self.boton_cancelar = QPushButton("Cancelar")
         self.boton_cancelar.clicked.connect(self.reject)
-        self.aplicar = QPushButton("Eliminar sobrantes")
+        self.aplicar = QPushButton("Eliminar duplicadas")
         self.aplicar.setObjectName("primaryButton")
         self.aplicar.setToolTip("Elimina los sobrantes de las bitácoras con una copia elegida.")
         self.aplicar.clicked.connect(self.accept)
@@ -247,7 +247,7 @@ class RevisionCopiasDialog(QDialog):
     def _cargar(self, fila):
         correccion, self._vistas = self._casos[self._caso]
         self.progreso.setFormat(
-            f"Bitácora {correccion.log_number} ({self._caso + 1} de {len(self._casos)})"
+            f"{correccion.log_number} ({self._caso + 1} de {len(self._casos)}) - %p%"
         )
         with QSignalBlocker(self.lista):
             self.lista.clear()
@@ -359,6 +359,7 @@ class RevisionCopiasDialog(QDialog):
         if fila < 0:
             self.datos_copia.clear()
             return
+        correccion, _ = self._casos[self._caso]
         copia = self._vistas[fila][0]
         fecha = copia.cuando.strftime("%d/%m/%Y %H:%M") if copia.cuando else "Sin fecha"
         elegida = self._decisiones.get(self._caso)
@@ -367,7 +368,8 @@ class RevisionCopiasDialog(QDialog):
         if self._caso in self._decisiones and elegida is None:
             estado = " (omitida)"
         self.datos_copia.setText(
-            f"{fila + 1} de {self.lista.count()}{estado}\n{copia.matricula} - {fecha}"
+            f"{fila + 1} de {self.lista.count()}{estado}\n"
+            f"{correccion.log_number} - {copia.matricula} - {fecha}"
         )
 
     def _pintar_imagen(self):
@@ -484,7 +486,7 @@ class RevisionCopiasDialog(QDialog):
         )
         self.aplicar.setEnabled(self._pendiente and (hay_seleccion or completa))
         self.aplicar.setText("Terminar revisión" if completa and not hay_seleccion
-                             else "Eliminar sobrantes")
+                             else "Eliminar duplicadas")
         self.predeterminadas.setEnabled(self._pendiente and not completa)
         self.omitir.setEnabled(self._pendiente)
         self._rotular_copia_actual()
