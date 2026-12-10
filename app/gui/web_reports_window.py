@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.utils.mensajes import mensaje_error
 
 from datetime import date
+from itertools import islice
 from pathlib import Path
 from threading import Event, Lock
 from typing import Optional
@@ -12,8 +13,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from loguru import logger
 
-from PySide6.QtCore import QDate, QEvent, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QTextCharFormat
+from PySide6.QtCore import (
+    QDate, QEvent, QItemSelectionModel, QSignalBlocker, Qt, QThread, QTimer, Signal,
+)
+from PySide6.QtGui import QColor, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -22,6 +25,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QGridLayout,
     QGroupBox,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -30,8 +34,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QStyle,
     QStyleOptionFrame,
-    QStyleOptionProgressBar,
-    QStylePainter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -64,9 +66,9 @@ from app.airvault.web_reports import (
     abrir_en_web_search,
 )
 from app.utils.preferencias_ui import leer_opcion
-from app.gui.airvault_bitacora import pintar_latido
 from app.gui.cronometro import Cronometro, cronometro_qss
 from app.gui.memoria import WEB_REPORTS, recordar
+from app.gui.revision_copias_dialog import RevisionCopiasDialog, preparar_vistas
 from app.gui.responsive import fit_to_screen
 from app.gui.theme import gestor_tema
 from app.gui.tokens import (
@@ -116,7 +118,7 @@ CORREGIR_TOOLTIP = (
 )
 
 CORREGIR_SELECCION_TOOLTIP = (
-    "Corrige las filas seleccionadas. Use Ctrl o Mayús para elegir varias."
+    "Corrige las filas seleccionadas. Marque las casillas para elegir varias."
 )
 
 ADVERTENCIA_CORRECCION = (
@@ -124,14 +126,17 @@ ADVERTENCIA_CORRECCION = (
 )
 
 # Las dos columnas que llevan a Web Search, y lo que abre cada una: la
-# página, sus apariciones; el rango, el libro entero al que pertenece.
-COLUMNA_BITACORA = 3
-COLUMNA_RANGO_LIBRO = 5
+# página, sus copias; el rango, el libro entero al que pertenece.
+COLUMNA_SELECCION = 0
+COLUMNA_TIPO = 1
+COLUMNA_BITACORA = 4
+COLUMNA_RANGO_LIBRO = 6
 
 # La matricula bajo la que quedo indexada la bitacora, al lado de la del
 # libro. Vacia en las duplicadas: el reporte solo la dice de las mal
 # indexadas.
-COLUMNA_MATRICULA_INDEXADA = 2
+COLUMNA_MATRICULA_INDEXADA = 3
+FILAS_POR_TURNO = 150
 
 # Donde cada una de esas celdas guarda su dirección. No se recalcula al
 # pulsar: la tabla se ordena, y la fila que se pulsa ya no es la que trajo
@@ -372,7 +377,10 @@ class CorreccionWorker(_TrabajoEnEdge):
                 return set(elegidas)
             self._respuesta_previa.clear()
             self._seleccion_previa = None
-            self.previa.emit(correccion, vistas, elegidas)
+            preparadas = preparar_vistas(vistas)
+            if self._cancelado():
+                raise ConsultaCancelada()
+            self.previa.emit(correccion, preparadas, elegidas)
             while not self._respuesta_previa.wait(.2):
                 if self._cancelado():
                     raise ConsultaCancelada()
@@ -425,60 +433,21 @@ class WebSearchWorker(_TrabajoEnEdge):
         return self._etiqueta
 
 
-class _ActividadWebReports(QWidget):
-    """El mismo arco de actividad que usa el registro de AirVault."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        lado = self.fontMetrics().height()
-        self.setFixedSize(lado, lado)
-        self._timer = QTimer(self)
-        self._timer.setInterval(50)
-        self._timer.timeout.connect(self.update)
-        self.setAccessibleName("Actividad de Web Reports")
-
-    def activar(self, activa: bool) -> None:
-        if activa:
-            self._timer.start()
-        else:
-            self._timer.stop()
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        if self._timer.isActive():
-            pintor = QPainter(self)
-            pintar_latido(pintor, QRectF(self.rect()), paleta().PANE_TEXT, True)
-            pintor.end()
-
-
-class _ProgresoWebReports(QProgressBar):
-    """Integra el arco en la barra y reserva espacio para que no tape el texto."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.actividad = _ActividadWebReports(self)
-        self.actividad.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self.actividad.move(SPACE_S, (self.height() - self.actividad.height()) // 2)
-
-    def paintEvent(self, event) -> None:
-        opcion = QStyleOptionProgressBar()
-        self.initStyleOption(opcion)
-        margen = self.actividad.width() + SPACE_S * 2
-        opcion.text = self.fontMetrics().elidedText(
-            opcion.text, Qt.TextElideMode.ElideRight, max(0, self.width() - margen * 2),
-        )
-        pintor = QStylePainter(self)
-        pintor.drawControl(QStyle.ControlElement.CE_ProgressBar, opcion)
-        pintor.end()
+class _TablaWebReports(QTableWidget):
+    def selectionCommand(self, indice, evento=None):
+        # La casilla cambia solo su fila. El resto conserva Ctrl y Mayús.
+        if indice.column() == COLUMNA_SELECCION and evento is not None and evento.type() in (
+            QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
+        ):
+            return QItemSelectionModel.SelectionFlag.NoUpdate
+        return super().selectionCommand(indice, evento)
 
 
 class WebReportsWindow(QDialog):
     """Suite de consulta para limpiar excepciones de Web Reports."""
 
     COLUMNAS = (
+        "",
         "Tipo",
         "Matrícula del libro",
         # Las dos matrículas van juntas a propósito: la del libro es la que
@@ -503,7 +472,9 @@ class WebReportsWindow(QDialog):
         self._revision_actual = None
         self._paginas_leidas = {}
         self._cerrar_al_terminar = False
-        self._resultados: list[ExcepcionLogPageAudit] = []
+        self._plan: list[Correccion] = []
+        self._aplicables_ids: set[int] = set()
+        self._filas_pendientes = None
         # Si ahora mismo no hay ningún trabajo en Edge. Lo consulta el
         # cambio de selección, que llega por su cuenta y no puede encender
         # un botón en mitad de una consulta.
@@ -545,7 +516,7 @@ class WebReportsWindow(QDialog):
         """Devuelve a las celdas con enlace el color del tema puesto ahora."""
         color = QColor(link_text_color())
         for fila in range(self.tabla.rowCount()):
-            for columna in range(self.tabla.columnCount()):
+            for columna in (COLUMNA_BITACORA, COLUMNA_RANGO_LIBRO):
                 item = self.tabla.item(fila, columna)
                 if item is not None and item.data(ROL_ENLACE):
                     item.setForeground(color)
@@ -632,25 +603,25 @@ class WebReportsWindow(QDialog):
         for campo in (self.desde_edit, self.hasta_edit):
             _ensanchar_hasta_la_fecha_mas_larga(campo)
 
-        self.tabla = QTableWidget(0, len(self.COLUMNAS))
+        self.tabla = _TablaWebReports(0, len(self.COLUMNAS))
         self.tabla.setHorizontalHeaderLabels(list(self.COLUMNAS))
+        self.tabla.horizontalHeaderItem(COLUMNA_SELECCION).setToolTip("Seleccionar filas")
         self.tabla.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
         # Varias filas a la vez porque la selección es lo que elige qué
         # corregir. Con una sola, «Corregir seleccionadas…» habría sido un
         # botón para una bitácora, y lo que se pidió fue elegir un grupo.
-        self.tabla.setSelectionMode(
-            QAbstractItemView.SelectionMode.ExtendedSelection
-        )
+        self.tabla.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tabla.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers
         )
         self.tabla.verticalHeader().setVisible(False)
+        self.tabla.horizontalHeader().setSortIndicator(COLUMNA_TIPO, Qt.SortOrder.DescendingOrder)
         self.tabla.setSortingEnabled(True)
         self.tabla.setToolTip(
             "Consultar no modifica AirVault. Las celdas subrayadas abren "
-            "Web Search."
+            "Web Search. Marque las casillas para seleccionar varias filas."
         )
         self.tabla.setAccessibleName("Excepciones de Log Page Audit")
         # Sin seguimiento del ratón no llega «cellEntered», y sin él el
@@ -661,18 +632,18 @@ class WebReportsWindow(QDialog):
         self.tabla.cellClicked.connect(self._al_pulsar_la_celda)
         style_data_table(self.tabla)
         align_vertical_scrollbar_to_header(self.tabla)
-        size_columns_once(self.tabla, stretch_last=True)
+        self._ajustar_columnas()
         cuerpo.addWidget(self.tabla, 1)
 
         # La barra comparte fila con el reloj. Las acciones y la casilla
         # quedan juntas debajo, sin reservar una fila para cada control.
         fila_progreso = QHBoxLayout()
         fila_progreso.setSpacing(SPACE_S)
-        self.progreso = _ProgresoWebReports()
-        self.actividad = self.progreso.actividad
+        self.progreso = QProgressBar()
         self.progreso.setRange(0, 100)
         self.progreso.setValue(0)
         self.progreso.setTextVisible(True)
+        self.progreso.setFormat("%p%")
         fila_progreso.addWidget(self.progreso, 1)
 
         alto = (
@@ -680,11 +651,11 @@ class WebReportsWindow(QDialog):
             if self._densidad.compact
             else CONTROL_HEIGHT
         )
-        self.cronometro = Cronometro(alto)
+        self.cronometro = Cronometro(alto, self)
+        self.cronometro.fijar_anchos()
         self.cronometro.setToolTip(
             "El tiempo restante se ajusta con las páginas leídas y las bitácoras "
-            "terminadas. Si AirVault tarda más de lo previsto, queda por calcular "
-            "hasta recibir un nuevo avance."
+            "terminadas. Muestra 00:00:00 mientras no hay una estimación disponible."
         )
         fila_progreso.addWidget(self.cronometro)
         cuerpo.addLayout(fila_progreso)
@@ -699,7 +670,7 @@ class WebReportsWindow(QDialog):
         )
         cuerpo.addWidget(self.resumen)
 
-        self.mostrar_previas = QCheckBox("Revisar imágenes antes de eliminar copias")
+        self.mostrar_previas = QCheckBox("Visor de copias")
         self.mostrar_previas.setChecked(True)
         self.mostrar_previas.setToolTip("Carga las imágenes para comparar y ajustar qué copias se eliminan en cada bitácora.")
         # Mirar las páginas antes de borrarlas cuesta cargarlas, así que
@@ -710,7 +681,8 @@ class WebReportsWindow(QDialog):
         cuerpo.addLayout(self._fila_botones())
         # Después de los botones: lo que hace al cambiar la selección es
         # encenderlos o apagarlos, y hasta aquí no existen.
-        self.tabla.itemSelectionChanged.connect(self._al_elegir_filas)
+        self.tabla.selectionModel().selectionChanged.connect(self._al_elegir_filas)
+        self.tabla.itemChanged.connect(self._al_marcar_fila)
 
     def _fila_botones(self) -> QHBoxLayout:
         """Las acciones contra el margen derecho, como en AirVault.
@@ -763,7 +735,7 @@ class WebReportsWindow(QDialog):
 
     def plan(self) -> list[Correccion]:
         """Qué haría la corrección con lo que hay ahora en la tabla."""
-        return planificar(self._resultados)
+        return list(self._plan)
 
     def seleccionadas(self) -> list[ExcepcionLogPageAudit]:
         """Las excepciones de las filas elegidas, de arriba abajo.
@@ -772,18 +744,8 @@ class WebReportsWindow(QDialog):
         ordena por cualquier columna, así que la fila tercera de la pantalla
         no tiene por qué ser la tercera que trajo la consulta.
         """
-        filas = sorted(
-            {indice.row() for indice in self.tabla.selectedIndexes()}
-        )
-        elegidas: list[ExcepcionLogPageAudit] = []
-        for fila in filas:
-            item = self.tabla.item(fila, 0)
-            if item is None:
-                continue
-            excepcion = item.data(Qt.ItemDataRole.UserRole)
-            if excepcion is not None:
-                elegidas.append(excepcion)
-        return elegidas
+        indices = self.tabla.selectionModel().selectedRows(COLUMNA_SELECCION)
+        return [indice.data(Qt.ItemDataRole.UserRole) for indice in sorted(indices, key=lambda i: i.row())]
 
     def plan_seleccionado(self) -> list[Correccion]:
         """El plan de siempre, recortado a las filas elegidas.
@@ -847,7 +809,6 @@ class WebReportsWindow(QDialog):
         self._habilitar(False)
         self.progreso.setRange(0, 100)
         self.progreso.setValue(0)
-        self.progreso.setFormat("Corrección: %p%")
         self.resumen.setText("Corrigiendo en AirVault…")
         # Por bitácora que de verdad se va a abrir en Edge: las de revisión
         # manual salen del plan resueltas y no cuestan nada de navegador.
@@ -864,7 +825,6 @@ class WebReportsWindow(QDialog):
                 self._revision_actual.usar_predeterminadas()
 
     def _revisar_copias(self, correccion, vistas, elegidas):
-        from app.gui.revision_copias_dialog import RevisionCopiasDialog
         worker = self.sender()
         if worker is not self._worker or worker._cancelado():
             worker.responder_previa(None)
@@ -874,7 +834,8 @@ class WebReportsWindow(QDialog):
             return
         dialogo = self._revision_actual
         if dialogo is None:
-            dialogo = RevisionCopiasDialog(correccion, vistas, elegidas, self)
+            dialogo = RevisionCopiasDialog(correccion, vistas, elegidas)
+            dialogo.setWindowIcon(self.windowIcon())
             self._revision_actual = dialogo
             dialogo.respuesta.connect(self._responder_revision)
             dialogo.cancelar.connect(self._cancelar_revision)
@@ -1032,7 +993,7 @@ class WebReportsWindow(QDialog):
         return control
 
     def _consultar(self) -> None:
-        if self.hilo() is not None:
+        if self.hilo() is not None or self._filas_pendientes is not None:
             return
         self.desde_edit.interpretText()
         self.hasta_edit.interpretText()
@@ -1061,26 +1022,17 @@ class WebReportsWindow(QDialog):
         self._paginas_leidas = {}
         self.progreso.setRange(0, 100)
         self.progreso.setValue(0)
-        self.progreso.setFormat("Lectura: %p%")
         self._al_avanzar("Iniciando la consulta de Web Reports")
         self._arrancar_cronometro(TAREA_CONSULTA, len(filtros))
         worker.start()
 
     def _al_avanzar(self, texto: str) -> None:
         logger.info("Web Reports: {}", texto)
-        if isinstance(self._worker, WebReportsWorker):
-            self.resumen.clear()
-            self.resumen.hide()
-            self.progreso.setFormat(f"%p% - {texto}")
-            self.progreso.setToolTip(texto)
-        else:
-            self.resumen.show()
-            self.resumen.setText(texto)
+        self.resumen.setText(texto)
 
     def _arrancar_cronometro(self, tarea: str, unidades: int) -> None:
         """Pone el reloj en marcha con lo que costó ese trabajo la vez pasada."""
         self._estimacion = Estimacion(tarea, unidades)
-        self.actividad.activar(True)
         self._al_latir()
         self._timer.start()
 
@@ -1107,8 +1059,7 @@ class WebReportsWindow(QDialog):
         self.progreso.setRange(0, 100)
         total_texto = str(total) if total > 0 else "total por confirmar"
         texto = f"Leyendo página {leidas} de {total_texto} (reporte {reporte} de {reportes})"
-        self.progreso.setFormat(f"%p% - {texto}")
-        self.progreso.setToolTip(texto)
+        self.resumen.setText(texto)
         self.progreso.setValue(max(self.progreso.value(), porcentaje))
 
     def _al_latir(self) -> None:
@@ -1121,7 +1072,6 @@ class WebReportsWindow(QDialog):
         self.cronometro.actualizar(
             transcurrido, restante,
             transcurrido + restante if restante is not None else None,
-            sin_estimacion=restante is None,
         )
 
     def _cerrar_cronometro(self, aprender: bool) -> None:
@@ -1134,7 +1084,6 @@ class WebReportsWindow(QDialog):
         """
         estimacion = self._estimacion
         self._timer.stop()
-        self.actividad.activar(False)
         self._estimacion = None
         if estimacion is None:
             return
@@ -1148,27 +1097,25 @@ class WebReportsWindow(QDialog):
     def _al_recibir(self, excepciones: object) -> None:
         self._cerrar_cronometro(aprender=True)
         self.resumen.show()
-        self._resultados = list(excepciones)
-        self.progreso.setFormat("Consulta terminada: %p%")
-        self.progreso.setToolTip("")
+        resultados = list(excepciones)
         repositorios = {
             int(parse_qs(urlsplit(item.url_busqueda).query)["repoId"][0])
-            for item in self._resultados if item.url_busqueda
+            for item in resultados if item.url_busqueda
         }
         if len(repositorios) == 1:
             self._config = self._config.with_overrides(repo_id=repositorios.pop())
-        self._llenar_tabla(self._resultados)
+        self._llenar_tabla(resultados)
         self.progreso.setRange(0, 100)
         self.progreso.setValue(100)
         mal_indexadas = sum(
             resultado.tipo == TIPO_MAL_INDEXADA
-            for resultado in self._resultados
+            for resultado in resultados
         )
         duplicadas = sum(
             resultado.tipo == TIPO_DUPLICADA
-            for resultado in self._resultados
+            for resultado in resultados
         )
-        if not self._resultados:
+        if not resultados:
             self.resumen.setText("Sin resultados en el rango seleccionado.")
         else:
             tipo_mal = (
@@ -1200,16 +1147,58 @@ class WebReportsWindow(QDialog):
     def _llenar_tabla(
         self, excepciones: list[ExcepcionLogPageAudit]
     ) -> None:
+        self._plan = planificar(excepciones)
+        self._aplicables_ids = {id(c.excepcion) for c in self._aplicables(self._plan)}
+        self._filas_pendientes = enumerate(excepciones)
+        self.boton_consultar.setEnabled(False)
+        self._actualizar_botones_correccion()
+        self.tabla.clearSelection()
+        self.tabla.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.tabla.setSortingEnabled(False)
+        self.tabla.clearContents()
         self.tabla.setRowCount(len(excepciones))
-        for fila, excepcion in enumerate(excepciones):
+        self._cargar_filas()
+
+    def _cargar_filas(self) -> None:
+        # Una consulta grande se reparte en varios turnos del bucle de Qt.
+        pendientes = self._filas_pendientes
+        if pendientes is None:
+            return
+        filas = list(islice(pendientes, FILAS_POR_TURNO))
+        if filas:
+            with QSignalBlocker(self.tabla):
+                self._insertar_filas(filas)
+        if filas and filas[-1][0] + 1 < self.tabla.rowCount():
+            QTimer.singleShot(1, self, self._cargar_filas)
+            return
+        self._filas_pendientes = None
+        self.tabla.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.tabla.setSortingEnabled(True)
+        self._ajustar_columnas()
+        self.boton_consultar.setEnabled(self._libre)
+        self._actualizar_botones_correccion()
+
+    def _ajustar_columnas(self) -> None:
+        size_columns_once(self.tabla, stretch_last=True)
+        cabecera = self.tabla.horizontalHeader()
+        cabecera.setSectionResizeMode(COLUMNA_SELECCION, QHeaderView.ResizeMode.Fixed)
+        ancho = self.tabla.style().pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth)
+        self.tabla.setColumnWidth(COLUMNA_SELECCION, ancho + 2 * SPACE_S)
+
+    def _insertar_filas(self, filas) -> None:
+        for fila, excepcion in filas:
             detalle = excepcion.detalle
             if excepcion.tipo == TIPO_DUPLICADA and excepcion.copias:
-                detalle = f"{excepcion.copias} apariciones: {detalle}"
+                unidad = "copia" if excepcion.copias == 1 else "copias"
+                detalle = f"{excepcion.copias} {unidad}: {detalle}"
             elif excepcion.destino:
                 detalle = (
                     f"Indexada como {excepcion.destino}: {detalle}"
                 )
+            marca = QTableWidgetItem()
+            marca.setCheckState(Qt.CheckState.Unchecked)
+            marca.setData(Qt.ItemDataRole.UserRole, excepcion)
+            self.tabla.setItem(fila, COLUMNA_SELECCION, marca)
             valores = (
                 excepcion.tipo,
                 excepcion.matricula_libro,
@@ -1224,16 +1213,12 @@ class WebReportsWindow(QDialog):
                 COLUMNA_BITACORA: excepcion.url_busqueda,
                 COLUMNA_RANGO_LIBRO: excepcion.url_busqueda_libro,
             }
-            for columna, valor in enumerate(valores):
+            for columna, valor in enumerate(valores, start=1):
                 item = QTableWidgetItem(str(valor))
                 item.setToolTip(str(valor))
-                if columna == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, excepcion)
                 if enlaces.get(columna):
                     self._marcar_enlace(item, columna, enlaces[columna])
                 self.tabla.setItem(fila, columna, item)
-        self.tabla.setSortingEnabled(True)
-        size_columns_once(self.tabla, stretch_last=True)
 
     def _marcar_enlace(
         self, item: QTableWidgetItem, columna: int, url: str
@@ -1305,7 +1290,7 @@ class WebReportsWindow(QDialog):
         worker.finished.connect(worker.deleteLater)
         self._worker = worker
         self._habilitar(False)
-        self.progreso.setRange(0, 0)
+        self.progreso.setValue(0)
         self.resumen.setText(f"Abriendo {etiqueta} en Web Search.")
         # Sin unidades: abrir una búsqueda es la apertura y nada más.
         self._arrancar_cronometro(TAREA_BUSQUEDA, 0)
@@ -1330,6 +1315,7 @@ class WebReportsWindow(QDialog):
         if self._estimacion is not None:
             self._estimacion.abrio()
         self._cerrar_cronometro(aprender=True)
+        self.progreso.setValue(100)
         self.resumen.setText(f"Abierto en Web Search: {etiqueta}.")
 
     def _al_fallar_al_abrir(self, mensaje: str) -> None:
@@ -1351,17 +1337,12 @@ class WebReportsWindow(QDialog):
         self._cerrar_cronometro(aprender=False)
         self.resumen.show()
         self.resumen.setText(mensaje)
-        self.progreso.setFormat("Consulta interrumpida: %p%")
-        self.progreso.setToolTip(mensaje)
 
     def _al_cancelar(self) -> None:
         self._cerrar_revision()
         self._cerrar_cronometro(aprender=False)
         self.resumen.show()
         self.resumen.setText("Corrección cancelada." if isinstance(self._worker, CorreccionWorker) else "Consulta cancelada.")
-        if not isinstance(self._worker, CorreccionWorker):
-            self.progreso.setFormat("Consulta cancelada: %p%")
-            self.progreso.setToolTip("")
         logger.info("Web Reports: {}", self.resumen.text())
 
     def _al_terminar(self) -> None:
@@ -1388,24 +1369,37 @@ class WebReportsWindow(QDialog):
             self.repositorio_combo, self.libro_combo, self.minimo_combo,
             self.aeronaves_edit, self.bitacoras_edit, self.orden_combo,
             self.actualizar_combo,
-            self.boton_consultar,
         ):
             control.setEnabled(habilitado)
-        # Corregir solo se ofrece cuando hay algo que el reporte deje
-        # decidido. Con la tabla vacía, o con todo pendiente de revisar a
-        # mano, el botón no tendría nada que hacer; y el de la selección
-        # tampoco mientras no haya filas elegidas que corregir.
-        self.boton_corregir_todas.setEnabled(
-            habilitado and bool(self._aplicables(self.plan()))
-        )
-        self.boton_corregir.setEnabled(
-            habilitado and bool(self._aplicables(self.plan_seleccionado()))
-        )
         self.boton_cancelar.setEnabled(not habilitado)
+        self.boton_consultar.setEnabled(habilitado and self._filas_pendientes is None)
+        self._actualizar_botones_correccion()
 
-    def _al_elegir_filas(self) -> None:
-        """Elegir filas enciende o apaga el botón que actúa sobre ellas."""
-        self._habilitar(self._libre)
+    def _actualizar_botones_correccion(self) -> None:
+        disponible = self._libre and self._filas_pendientes is None and bool(self._aplicables_ids)
+        self.boton_corregir_todas.setEnabled(disponible)
+        self.boton_corregir.setEnabled(disponible and any(
+            id(indice.data(Qt.ItemDataRole.UserRole)) in self._aplicables_ids
+            for indice in self.tabla.selectionModel().selectedRows(COLUMNA_SELECCION)
+        ))
+
+    def _al_marcar_fila(self, item) -> None:
+        if item.column() != COLUMNA_SELECCION:
+            return
+        flags = QItemSelectionModel.SelectionFlag
+        operacion = flags.Select if item.checkState() == Qt.CheckState.Checked else flags.Deselect
+        self.tabla.selectionModel().select(self.tabla.indexFromItem(item), operacion | flags.Rows)
+
+    def _al_elegir_filas(self, elegidas, descartadas) -> None:
+        with QSignalBlocker(self.tabla):
+            for cambios, estado in ((elegidas, Qt.CheckState.Checked), (descartadas, Qt.CheckState.Unchecked)):
+                for rango in cambios:
+                    if rango.left() <= COLUMNA_SELECCION <= rango.right():
+                        for fila in range(rango.top(), rango.bottom() + 1):
+                            item = self.tabla.item(fila, COLUMNA_SELECCION)
+                            if item is not None:
+                                item.setCheckState(estado)
+        self._actualizar_botones_correccion()
 
     def _cancelar(self) -> None:
         worker = self.hilo()
@@ -1442,4 +1436,5 @@ class WebReportsWindow(QDialog):
             self.detener()
             event.ignore()
             return
+        self._cerrar_revision()
         super().closeEvent(event)

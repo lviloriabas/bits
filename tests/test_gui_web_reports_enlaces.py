@@ -82,7 +82,7 @@ def test_la_mal_indexada_ensena_las_dos_matriculas_juntas(
             )
         )
 
-        assert ventana.tabla.item(0, 1).text() == "HP-9913CMP"
+        assert ventana.tabla.item(0, 2).text() == "HP-9913CMP"
         assert (
             ventana.tabla.item(0, COLUMNA_MATRICULA_INDEXADA).text()
             == "HP-9813CMP"
@@ -101,7 +101,7 @@ def test_la_duplicada_deja_vacia_la_matricula_indexada(
             _excepciones(_fila("HP-9913CMP", "DUPLICATED 2008159(3x)"))
         )
 
-        assert ventana.tabla.item(0, 1).text() == "HP-9913CMP"
+        assert ventana.tabla.item(0, 2).text() == "HP-9913CMP"
         assert ventana.tabla.item(0, COLUMNA_MATRICULA_INDEXADA).text() == ""
     finally:
         ventana.close()

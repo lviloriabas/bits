@@ -9,8 +9,8 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QStyleOptionViewItem
 
-from app.airvault.correcciones import Copia
-from app.gui.revision_copias_dialog import RevisionCopiasDialog
+from app.airvault.correcciones import Copia, SeleccionCopias
+from app.gui.revision_copias_dialog import RevisionCopiasDialog, preparar_vistas
 from app.gui.theme import aplicar_tema, install_application_theme
 from app.gui.tokens import TEMA_CLARO, TEMA_OSCURO, paleta, tema
 
@@ -22,10 +22,10 @@ def _vistas(cantidad):
     buffer = QBuffer(datos)
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     pixmap.save(buffer, "PNG")
-    return [
+    return preparar_vistas([
         (Copia(str(i), str(i), str(i), datetime(2026, 1, i + 1), "HP-9913CMP", 1, "LOG PAGE"), bytes(datos))
         for i in range(cantidad)
-    ]
+    ])
 
 
 def test_se_pueden_cambiar_las_copias_antes_de_aplicar(app):
@@ -36,7 +36,7 @@ def test_se_pueden_cambiar_las_copias_antes_de_aplicar(app):
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     pixmap.save(buffer, "PNG")
     vistas = [(Copia(str(i), str(i), str(i), datetime(2026, 1, i + 1), "HP-9913CMP", 1, "LOG PAGE"), bytes(datos)) for i in range(3)]
-    dialogo = RevisionCopiasDialog(SimpleNamespace(log_number="2008159"), vistas, {"1"})
+    dialogo = RevisionCopiasDialog(SimpleNamespace(log_number="2008159"), preparar_vistas(vistas), {"1"})
     try:
         assert dialogo.seleccionadas() == {"1"}
         assert dialogo.aplicar.isEnabled()
@@ -53,7 +53,7 @@ def test_se_pueden_cambiar_las_copias_antes_de_aplicar(app):
 
 def test_imagen_ilegible_bloquea_el_borrado(app):
     copia = Copia("a", "a", "1", datetime(2026, 1, 1), "HP-9913CMP", 1, "LOG PAGE")
-    dialogo = RevisionCopiasDialog(SimpleNamespace(log_number="2008159"), [(copia, b"error")], set())
+    dialogo = RevisionCopiasDialog(SimpleNamespace(log_number="2008159"), preparar_vistas([(copia, b"error")]), set())
     try:
         assert not dialogo.aplicar.isEnabled()
     finally:
@@ -68,23 +68,27 @@ def test_todas_las_copias_se_pueden_ver_en_grande_y_conservan_las_marcas(app, ca
     dialogo.show()
     app.processEvents()
     assert dialogo.lista.count() == cantidad
-    assert dialogo.imagen.pixmap().width() > 700
-    assert dialogo.imagen.pixmap().width() > dialogo.lista.iconSize().width() * 4
+    assert dialogo.imagen.width() > 350
+    assert dialogo.imagen.width() > dialogo.lista.iconSize().width() * 2
+    assert dialogo.imagen.height() <= dialogo.visor.viewport().height()
     assert not dialogo.anterior.isEnabled()
     for i in range(1, cantidad):
         dialogo.siguiente.click()
         app.processEvents()
         assert dialogo.lista.currentRow() == i
         assert f"Copia {i + 1} de {cantidad}" in dialogo.datos_copia.text()
-        assert dialogo.eliminar_copia.isChecked()
+        assert dialogo.lista.currentItem().checkState() == Qt.CheckState.Checked
         assert dialogo.seleccionadas() == elegidas
     assert not dialogo.siguiente.isEnabled()
-    dialogo.eliminar_copia.setChecked(False)
+    dialogo.lista.currentItem().setCheckState(Qt.CheckState.Unchecked)
     assert dialogo.seleccionadas() == elegidas - {str(cantidad - 1)}
     dialogo.lista.setCurrentRow(0)
-    assert not dialogo.eliminar_copia.isChecked()
-    dialogo._ampliar(1.25)
-    assert dialogo.imagen.pixmap().width() > dialogo.visor.viewport().width()
+    assert not dialogo.conservar_copia.isEnabled()
+    dialogo.zoom.btn_in.click()
+    assert dialogo.zoom.value_label.text() == "125%"
+    assert dialogo.imagen.height() > dialogo.visor.viewport().height()
+    dialogo.zoom.btn_fit.click()
+    assert dialogo.zoom.value_label.text() == "100%"
 
 
 def test_continuar_con_predeterminadas_descarta_las_marcas_manuales(app):
@@ -93,6 +97,7 @@ def test_continuar_con_predeterminadas_descarta_las_marcas_manuales(app):
     dialogo.respuesta.connect(respuestas.append)
     dialogo.show()
     assert dialogo.windowFlags() & Qt.WindowType.WindowMinimizeButtonHint
+    assert dialogo.windowHandle().transientParent() is None
     dialogo.lista.item(0).setCheckState(Qt.CheckState.Checked)
     dialogo.lista.item(2).setCheckState(Qt.CheckState.Unchecked)
     assert dialogo.seleccionadas() == {"1"}
@@ -104,12 +109,15 @@ def test_continuar_con_predeterminadas_descarta_las_marcas_manuales(app):
     assert not dialogo.aplicar.isEnabled()
 
 
-def test_la_lista_de_copias_es_vertical_y_esta_al_lado_del_visor(app):
+def test_la_lista_de_copias_forma_una_cuadricula_al_lado_del_visor(app):
     dialogo = RevisionCopiasDialog(SimpleNamespace(log_number="2008159"), _vistas(12), {"1"})
     dialogo.show()
     app.processEvents()
-    assert dialogo.lista.flow() == dialogo.lista.Flow.TopToBottom
-    assert dialogo.lista.geometry().right() < dialogo.visor.geometry().left()
+    segunda = dialogo.lista.visualItemRect(dialogo.lista.item(1))
+    primera = dialogo.lista.visualItemRect(dialogo.lista.item(0))
+    assert segunda.top() == primera.top()
+    assert segunda.left() > primera.right()
+    assert dialogo.lista.geometry().right() < dialogo.visor.mapTo(dialogo, dialogo.visor.rect().topLeft()).x()
     assert dialogo.lista.verticalScrollBar().maximum() > 0
     assert dialogo.lista.horizontalScrollBar().maximum() == 0
 
@@ -131,15 +139,13 @@ def test_la_original_no_se_marca_con_casilla_ni_teclado_y_no_depende_del_orden(a
                                   list(reversed(_vistas(3))), {"0", "1", "2"})
     dialogo.show()
     app.processEvents()
-    dialogo.lista.setCurrentRow(2)
+    dialogo.lista.setCurrentRow(0)
     assert dialogo.lista.currentItem().text() == "Original"
-    assert not dialogo.eliminar_copia.isEnabled()
+    assert not dialogo.conservar_copia.isEnabled()
     assert not dialogo.lista.currentItem().flags() & Qt.ItemFlag.ItemIsUserCheckable
-    dialogo.eliminar_copia.setChecked(True)
     dialogo.lista.setFocus()
     QTest.keyClick(dialogo.lista, Qt.Key.Key_Space)
     QTest.keyClick(dialogo.lista, Qt.Key.Key_Return)
-    assert not dialogo.eliminar_copia.isChecked()
     assert dialogo.lista.currentItem().checkState() == Qt.CheckState.Unchecked
     assert dialogo.seleccionadas() == {"1", "2"}
 
@@ -173,7 +179,19 @@ def test_una_sola_copia_no_se_puede_eliminar(app):
     assert dialogo.seleccionadas() == set()
     assert not dialogo.aplicar.isEnabled()
     assert not dialogo.predeterminadas.isEnabled()
-    assert not dialogo.eliminar_copia.isEnabled()
+    assert not dialogo.conservar_copia.isEnabled()
+
+
+def test_elegir_conservar_otra_copia_protege_su_identidad(app):
+    dialogo = RevisionCopiasDialog(SimpleNamespace(log_number="2008159"), _vistas(3), {"1", "2"})
+    respuestas = []
+    dialogo.respuesta.connect(respuestas.append)
+    dialogo.lista.setCurrentRow(2)
+    dialogo.conservar_copia.click()
+    assert dialogo.seleccionadas() == {"0", "1"}
+    assert not dialogo.lista.currentItem().flags() & Qt.ItemFlag.ItemIsUserCheckable
+    dialogo.aplicar.click()
+    assert respuestas == [SeleccionCopias("2", frozenset({"0", "1"}))]
 
 
 def test_el_visor_abierto_acompana_los_dos_temas(app, monkeypatch):

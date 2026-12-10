@@ -755,6 +755,14 @@ class Copia:
     tipo: str = ""
 
 
+@dataclass(frozen=True)
+class SeleccionCopias:
+    """Elección explícita de la copia que se conserva durante la revisión."""
+
+    conservar: str
+    eliminar: frozenset[str]
+
+
 def _cantidad_imagenes(valor: object) -> int | None:
     """Un recuento ausente o ambiguo nunca autoriza eliminar un documento."""
     texto = str(valor).strip()
@@ -1110,10 +1118,19 @@ class CorrectorLogPageAudit:
             ))
         if self.revisar is not None and (self.revision_activa is None or self.revision_activa()):
             vistas = [(c, self._imagen_previa(pagina, c)) for c in copias]
-            elegidas = self.revisar(correccion, vistas, {c.clave for c in sobran})
+            seleccion = self.revisar(correccion, vistas, {c.clave for c in sobran})
+            por_clave = {c.clave: c for c in copias}
+            if isinstance(seleccion, SeleccionCopias):
+                conservada = por_clave.get(seleccion.conservar)
+                if conservada is None or seleccion.conservar in seleccion.eliminar:
+                    return Resultado(correccion, detalle="Elija una copia válida para conservar.")
+                se_queda = conservada
+                elegidas = seleccion.eliminar
+            else:
+                elegidas = seleccion
             if not elegidas:
                 return Resultado(correccion, detalle="Omitida en la revisión de imágenes.")
-            if not set(elegidas) < {c.clave for c in copias}:
+            if not set(elegidas) < por_clave.keys():
                 return Resultado(correccion, detalle="Debe conservar al menos una copia.")
             if se_queda.clave in elegidas:
                 return Resultado(correccion, detalle="Debe conservar la copia original (la más antigua).")
@@ -1129,7 +1146,7 @@ class CorrectorLogPageAudit:
                 )
             if not any(c.clave == se_queda.clave for c in actuales):
                 raise ControlNoEncontrado(
-                    'La copia más antigua ya no aparece. Revise las restantes y vuelva a consultar el reporte.'
+                    'La copia que se va a conservar ya no aparece. Revise las restantes y vuelva a consultar el reporte.'
                 )
             if not any(c.clave == copia.clave for c in actuales):
                 raise ControlNoEncontrado(

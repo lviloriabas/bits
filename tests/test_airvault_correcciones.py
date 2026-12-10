@@ -14,6 +14,7 @@ from app.airvault.correcciones import (
     ACCION_REVISAR,
     ControlNoEncontrado,
     CorrectorLogPageAudit,
+    SeleccionCopias,
     _NavegadorDeCorrecciones,
     copias_en,
     planificar,
@@ -315,6 +316,20 @@ def test_preview_no_permite_borrar_la_original_aunque_quede_otra(monkeypatch, tm
     assert "conservar la copia original" in resultado.detalle
     assert not any("onDeletePage" in orden for orden in pagina.ordenes)
     assert not corrector.auditoria.exists()
+
+
+def test_la_eleccion_explicita_del_visor_permita_conservar_otra_copia(monkeypatch, tmp_path):
+    pagina = _PaginaFalsa(_REJILLA, [_REJILLA[0]])
+    corrector = CorrectorLogPageAudit(AirVaultConfig(), ResolutorFlota())
+    corrector.auditoria = tmp_path / "auditoria.jsonl"
+    monkeypatch.setattr(corrector, "_imagen_previa", lambda *_: b"png")
+    nueva, original = (fila["clave"] for fila in _REJILLA[:2])
+    corrector.revisar = lambda *_: SeleccionCopias(nueva, frozenset({original}))
+    correccion = planificar(_excepciones(("HP-9913CMP", "DUPLICATED 2008159(2x)")))[0]
+    resultado = corrector._borrar(pagina, correccion, copias_en(_REJILLA, "2008159"), False)
+    assert resultado.hecho
+    pedidas = [orden for orden in pagina.ordenes if "onDeletePage" in orden]
+    assert len(pedidas) == 1 and f')("{original}", "onDeletePage", "{nueva}"' in pedidas[0]
 
 
 def test_preview_no_permite_borrar_todas_las_copias(monkeypatch):

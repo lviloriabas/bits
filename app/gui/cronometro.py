@@ -62,8 +62,7 @@ METRICAS = (
 # hay nada que decir, y el hueco vacío haría saltar el ancho de la fila.
 EN_CERO = "00:00:00"
 
-# Ancho mínimo del panel. Los tres rótulos con sus relojes caben de sobra, y
-# fijarlo evita que la barra de progreso de al lado se lo vaya comiendo.
+# Ancho mínimo del panel, con espacio para los rótulos y sus relojes.
 ANCHO_MINIMO = 400
 
 
@@ -115,6 +114,15 @@ class Cronometro(QFrame):
             self.etiquetas[clave] = valor
         self.fijar_alto(alto)
 
+    def fijar_anchos(self) -> None:
+        """Reserva espacio para el reloj, incluso con horas de cuatro cifras."""
+        for valor in self.etiquetas.values():
+            valor.ensurePolished()
+            fuente = valor.fontMetrics()
+            digito = max(fuente.horizontalAdvance(str(i)) for i in range(10))
+            valor.setFixedWidth(8 * digito + fuente.horizontalAdvance("::") + SPACE_XS)
+        self.setFixedWidth(max(ANCHO_MINIMO, self.layout().minimumSize().width()))
+
     def fijar_alto(self, alto: int) -> None:
         """El alto de los controles con los que comparte fila.
 
@@ -130,7 +138,6 @@ class Cronometro(QFrame):
         transcurrido: float | None = None,
         restante: float | None = None,
         total: float | None = None,
-        sin_estimacion: bool = False,
     ) -> None:
         """Las tres cifras a la vez, sin mezclar estados o estimaciones."""
         valores = {
@@ -139,8 +146,4 @@ class Cronometro(QFrame):
             "total": total,
         }
         for clave, valor in valores.items():
-            self.etiquetas[clave].setText(
-                formato_reloj(valor) if valor is not None else (
-                    "Por calcular" if sin_estimacion and clave != "elapsed" else EN_CERO
-                )
-            )
+            self.etiquetas[clave].setText(formato_reloj(valor) if valor is not None else EN_CERO)

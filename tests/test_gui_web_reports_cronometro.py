@@ -35,6 +35,22 @@ def _cifras(ventana) -> dict[str, str]:
     }
 
 
+def test_las_cifras_del_reloj_conservan_el_ancho_al_cambiar(app, tmp_path):
+    ventana = WebReportsWindow(tmp_path)
+    ventana.show()
+    app.processEvents()
+    reloj = ventana.cronometro
+    ancho = reloj.width()
+    anchos_cifras = [valor.width() for valor in reloj.etiquetas.values()]
+    reloj.actualizar(3600000, 3599999, 7199999)
+    app.processEvents()
+    assert reloj.width() == ancho
+    assert [valor.width() for valor in reloj.etiquetas.values()] == anchos_cifras
+    assert all(valor.fontMetrics().horizontalAdvance(valor.text()) <= valor.width()
+               for valor in reloj.etiquetas.values())
+    ventana.close()
+
+
 def test_el_reloj_empieza_en_cero_y_quieto(app, tmp_path, medidas) -> None:
     ventana = WebReportsWindow(tmp_path)
     try:
@@ -209,8 +225,8 @@ def test_el_reloj_recalcula_al_leer_paginas_y_distingue_un_tiempo_desconocido(
         ventana._al_pasar(0, 1)
         ahora[0] = 301.0
         ventana._al_latir()
-        assert _cifras(ventana)["remaining"] == "Por calcular"
-        assert _cifras(ventana)["total"] == "Por calcular"
+        assert _cifras(ventana)["remaining"] == "00:00:00"
+        assert _cifras(ventana)["total"] == "00:00:00"
         ventana._al_leer_paginas(1, 10, 1, 1)
         ahora[0] = 303.0
         ventana._al_leer_paginas(2, 10, 1, 1)

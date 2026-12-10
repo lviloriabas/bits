@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
+from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QTimer, Qt
 from PySide6.QtGui import QPixmap
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
 
 from app.gui import web_reports_window as modulo_ventana
 from app.airvault.config import AirVaultConfig
@@ -16,8 +18,9 @@ from app.airvault.correcciones import (
     Resultado,
 )
 from app.airvault.web_reports import TIPO_MAL_INDEXADA, parsear_filas
-from app.gui.web_reports_window import ADVERTENCIA_CORRECCION, WebReportsWindow
-from app.gui.revision_copias_dialog import RevisionCopiasDialog
+from app.gui.web_reports_window import (
+    ADVERTENCIA_CORRECCION, COLUMNA_BITACORA, COLUMNA_SELECCION, WebReportsWindow,
+)
 
 
 def _fila(matricula: str, detalle: str) -> list[dict[str, str]]:
@@ -49,7 +52,7 @@ def _elegir(ventana, tipo: str) -> None:
     orden en el que vinieron del reporte.
     """
     for fila in range(ventana.tabla.rowCount()):
-        if ventana.tabla.item(fila, 0).text() == tipo:
+        if ventana.tabla.item(fila, 1).text() == tipo:
             ventana.tabla.selectRow(fila)
             return
     raise AssertionError(f"no hay ninguna fila {tipo}")
@@ -67,6 +70,58 @@ def test_corregir_empieza_apagado_y_no_toca_nada(app, tmp_path) -> None:
         assert ventana.plan() == []
     finally:
         ventana.close()
+
+
+def test_las_casillas_acumulan_filas_y_conservan_su_bitacora_al_ordenar(app, tmp_path):
+    ventana = WebReportsWindow(tmp_path)
+    ventana._al_recibir(_excepciones(
+        ("HP-9913CMP", "DUPLICATED 2008159(3x)"),
+        ("HP-9913CMP", "DUPLICATED 2008158(2x)"),
+    ))
+    ventana.show()
+    app.processEvents()
+    tabla = ventana.tabla
+    assert ventana.mostrar_previas.text() == "Visor de copias"
+
+    def marcar(fila):
+        indice = tabla.model().index(fila, COLUMNA_SELECCION)
+        opcion = QStyleOptionViewItem()
+        opcion.initFrom(tabla)
+        opcion.widget = tabla
+        opcion.rect = tabla.visualRect(indice)
+        tabla.itemDelegateForIndex(indice).initStyleOption(opcion, indice)
+        casilla = tabla.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opcion, tabla)
+        QTest.mouseClick(tabla.viewport(), Qt.MouseButton.LeftButton, pos=casilla.center())
+
+    try:
+        marcar(0)
+        marcar(1)
+        assert {c.log_number for c in ventana.plan_seleccionado()} == {"2008158", "2008159"}
+        tabla.sortItems(COLUMNA_BITACORA, Qt.SortOrder.AscendingOrder)
+        marcar(0)
+        assert [c.log_number for c in ventana.plan_seleccionado()] == ["2008159"]
+        assert tabla.item(1, tabla.columnCount() - 1).text().startswith("3 copias")
+        marcar(1)
+        assert not ventana.boton_corregir.isEnabled()
+    finally:
+        ventana.close()
+
+
+def test_la_tabla_larga_devuelve_el_control_antes_de_terminar(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(modulo_ventana, "FILAS_POR_TURNO", 1)
+    ventana = WebReportsWindow(tmp_path)
+    ventana._al_recibir(_excepciones(
+        ("HP-9913CMP", "DUPLICATED 2008159(3x)"),
+        ("HP-9913CMP", "DUPLICATED 2008158(2x)"),
+    ))
+    assert not ventana.boton_corregir_todas.isEnabled()
+    observaciones = []
+    QTimer.singleShot(0, lambda: observaciones.append(ventana.tabla.item(1, COLUMNA_BITACORA)))
+    QTest.qWait(30)
+    assert observaciones == [None]
+    assert ventana.boton_corregir_todas.isEnabled()
+    assert ventana.tabla.item(1, COLUMNA_BITACORA) is not None
+    ventana.close()
 
 
 def test_el_aviso_de_borrado_es_breve() -> None:
@@ -361,7 +416,7 @@ def test_el_boton_del_visor_continua_y_apaga_las_siguientes_previas(app, tmp_pat
     ]
     correccion = _excepciones(("HP-9913CMP", "DUPLICATED 2008159(3x)"))[0]
 
-    ventana._revisar_copias(correccion, vistas, {"1", "2"})
+    ventana._revisar_copias(correccion, modulo_ventana.preparar_vistas(vistas), {"1", "2"})
     dialogo = ventana._revision_actual
     dialogo.lista.item(0).setCheckState(Qt.CheckState.Checked)
     dialogo.predeterminadas.click()
@@ -434,7 +489,6 @@ def test_la_barra_muestra_la_correccion_y_conserva_el_porcentaje_al_cancelar(app
     ventana = WebReportsWindow(tmp_path)
     worker = modulo_ventana.CorreccionWorker(AirVaultConfig(), [], ventana)
     ventana._worker = worker
-    ventana.progreso.setFormat("Corrección: %p%")
     ventana._al_pasar(1, 4)
     assert ventana.progreso.value() == 25
     ventana._al_pasar(2, 4)
@@ -442,4 +496,4 @@ def test_la_barra_muestra_la_correccion_y_conserva_el_porcentaje_al_cancelar(app
     ventana._al_cancelar()
     ventana._al_terminar()
     assert ventana.progreso.value() == 50
-    assert ventana.progreso.format() == "Corrección: %p%"
+    assert ventana.progreso.text() == "50%"

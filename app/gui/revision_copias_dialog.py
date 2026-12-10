@@ -1,20 +1,52 @@
 """Comparación de imágenes antes de eliminar copias de Web Reports."""
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QKeySequence, QPalette, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QRect, QSize, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QIcon, QImage, QKeySequence, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
-    QVBoxLayout,
+    QVBoxLayout, QWidget,
 )
 
-from app.airvault.correcciones import por_antiguedad
+from app.airvault.correcciones import SeleccionCopias, por_antiguedad
 from app.gui.responsive import fit_to_screen
 from app.gui.theme import gestor_tema
 from app.gui.tokens import SPACE_M, SPACE_S, on_accent_text, paleta
 from app.gui.widgets import (
-    TABLE_RADIUS, ZoomableScrollArea, style_pdf_surface, window_stylesheet,
+    TABLE_RADIUS, ZoomableScrollArea, ZoomOverlay, hide_overlay_when_tight,
+    keep_overlay_clear_of_scrollbars, style_pdf_surface, window_stylesheet,
+    zoom_overlay_qss,
 )
+
+
+def preparar_vistas(vistas):
+    """Decodifica las páginas y prepara miniaturas en el hilo de corrección."""
+    preparadas = []
+    for copia, datos in vistas:
+        imagen = QImage.fromData(datos, "PNG")
+        miniatura = imagen.scaled(
+            QSize(360, 440), Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        ) if not imagen.isNull() else QImage()
+        preparadas.append((copia, imagen, miniatura))
+    return preparadas
+
+
+class _ImagenCopia(QLabel):
+    """Dibuja el área visible al ampliar sin crear otra imagen al tamaño del zoom."""
+
+    def __init__(self):
+        super().__init__()
+        self.imagen = QImage()
+
+    def paintEvent(self, evento):
+        if self.imagen.isNull():
+            super().paintEvent(evento)
+            return
+        pintor = QPainter(self)
+        pintor.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        pintor.drawImage(self.rect(), self.imagen)
+        pintor.end()
 
 
 class _MiniaturaCopiaDelegate(QStyledItemDelegate):
@@ -99,9 +131,9 @@ class RevisionCopiasDialog(QDialog):
     respuesta = Signal(object)
     cancelar = Signal()
 
-    def __init__(self, correccion, vistas, elegidas, parent=None):
-        super().__init__(parent)
-        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+    def __init__(self, correccion, vistas, elegidas):
+        # Una ventana independiente se minimiza a la barra de tareas de Windows.
+        super().__init__(None, Qt.WindowType.Window)
         self._densidad = fit_to_screen(self, 1100, 850)
         self._predeterminadas = set()
         self._pendiente = False
@@ -122,8 +154,8 @@ class RevisionCopiasDialog(QDialog):
         self.lista.setViewMode(QListWidget.ViewMode.IconMode)
         self.lista.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.lista.setMovement(QListWidget.Movement.Static)
-        self.lista.setFlow(QListWidget.Flow.TopToBottom)
-        self.lista.setWrapping(False)
+        self.lista.setFlow(QListWidget.Flow.LeftToRight)
+        self.lista.setWrapping(True)
         self.lista.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.lista.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.lista.setSpacing(SPACE_S)
@@ -138,31 +170,50 @@ class RevisionCopiasDialog(QDialog):
         self.siguiente.clicked.connect(lambda: self._mover(1))
         self.datos_copia = QLabel()
         self.datos_copia.setWordWrap(True)
-        self.eliminar_copia = QCheckBox("Eliminar esta copia")
-        self.eliminar_copia.toggled.connect(self._marcar_actual)
+        self.conservar_copia = QPushButton("Conservar esta copia")
+        self.conservar_copia.setToolTip("Marca las demás copias para eliminar y conserva esta.")
+        self.conservar_copia.clicked.connect(self._conservar_actual)
         navegacion.addWidget(self.anterior)
         navegacion.addWidget(self.datos_copia, 1)
-        navegacion.addWidget(self.eliminar_copia)
+        navegacion.addWidget(self.conservar_copia)
         navegacion.addWidget(self.siguiente)
         detalle.addLayout(navegacion)
         self.visor = ZoomableScrollArea()
         self.visor.setObjectName("visorCopia")
-        self.visor.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self.visor.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.visor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.visor.setMinimumSize(0, 0)
         self.visor.set_zoom_callback(self._ampliar)
-        self.imagen = QLabel()
+        self.imagen = _ImagenCopia()
         self.imagen.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.visor.setWidget(self.imagen)
         style_pdf_surface(self.visor)
         self.visor.viewport().installEventFilter(self)
-        self.lista.viewport().installEventFilter(self)
-        detalle.addWidget(self.visor, 1)
+        panel = QWidget()
+        capa = QGridLayout(panel)
+        capa.setContentsMargins(0, 0, 0, 0)
+        capa.addWidget(self.visor, 0, 0)
+        self.zoom = ZoomOverlay(
+            ("Acercar la copia", "Acercar la copia", lambda: self._ampliar(1.25)),
+            ("Ajustar la copia al visor", "Ajustar la copia al visor", self._ajustar_zoom),
+            ("Alejar la copia", "Alejar la copia", lambda: self._ampliar(0.8)),
+            panel,
+        )
+        soporte_zoom = QWidget(panel)
+        fila_zoom = QHBoxLayout(soporte_zoom)
+        fila_zoom.setContentsMargins(*([SPACE_S] * 4))
+        fila_zoom.addWidget(self.zoom)
+        soporte_zoom.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        capa.addWidget(soporte_zoom, 0, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter)
+        soporte_zoom.raise_()
+        keep_overlay_clear_of_scrollbars(soporte_zoom, self.visor)
+        hide_overlay_when_tight(soporte_zoom)
+        detalle.addWidget(panel, 1)
         contenido.addLayout(detalle, 1)
         layout.addLayout(contenido, 1)
         botones = QHBoxLayout()
         botones.setSpacing(SPACE_S)
-        self.predeterminadas = QPushButton("Corregir todas con la opción predeterminada")
+        self.predeterminadas = QPushButton("Predeterminada para todas")
         self.predeterminadas.setToolTip(
             "Continúa esta bitácora y las restantes sin pedir más revisiones. "
             "Conserva la copia más antigua y elimina las posteriores."
@@ -170,7 +221,7 @@ class RevisionCopiasDialog(QDialog):
         self.predeterminadas.clicked.connect(self.usar_predeterminadas)
         botones.addWidget(self.predeterminadas)
         botones.addStretch()
-        self.omitir = QPushButton("Omitir esta bitácora")
+        self.omitir = QPushButton("Omitir bitácora")
         self.omitir.clicked.connect(lambda: self._responder(None))
         self.boton_cancelar = QPushButton("Cancelar")
         self.boton_cancelar.clicked.connect(self.reject)
@@ -180,7 +231,10 @@ class RevisionCopiasDialog(QDialog):
         botones.addWidget(self.boton_cancelar)
         botones.addWidget(self.omitir)
         botones.addWidget(self.aplicar)
-        for boton in (self.anterior, self.siguiente, self.predeterminadas, self.boton_cancelar, self.omitir, self.aplicar):
+        for boton in (
+            self.anterior, self.siguiente, self.conservar_copia, self.predeterminadas,
+            self.boton_cancelar, self.omitir, self.aplicar,
+        ):
             boton.setAutoDefault(False)
         layout.addLayout(botones)
         self.lista.itemChanged.connect(self._actualizar)
@@ -200,44 +254,41 @@ class RevisionCopiasDialog(QDialog):
         self.setWindowTitle(f"Revisar copias de la bitácora {correccion.log_number}")
         self._pendiente = True
         self.continuar_con_predeterminadas = False
-        vistas = list(vistas)
-        original, _ = por_antiguedad([copia for copia, _imagen in vistas])
+        original, otras = por_antiguedad([copia for copia, _imagen, _miniatura in vistas])
         if original is None and len(vistas) == 1:
             original = vistas[0][0]
         self._original = original.clave if original is not None else None
-        extras = {copia.clave for copia, _imagen in vistas if copia.clave != self._original}
+        self._conservada = self._original
+        if otras:
+            imagenes = {copia.clave: (imagen, miniatura) for copia, imagen, miniatura in vistas}
+            vistas = [(copia, *imagenes[copia.clave]) for copia in (original, *otras)]
+        extras = {copia.clave for copia, _imagen, _miniatura in vistas if copia.clave != self._original}
         self._predeterminadas = set(elegidas) & extras
         self._imagenes = []
         self._copias = []
         self._validas = original is not None
         self.ayuda.setText(
-            "Seleccione una copia para verla en grande y marque las que desea eliminar. "
-            "La original (la más antigua) se conserva siempre. Use Ctrl + rueda para ampliar la imagen."
+            "Seleccione una miniatura para verla en grande. Elija la copia que desea conservar "
+            "y revise las casillas de las que se eliminarán."
         )
-        self.lista.blockSignals(True)
-        self.lista.clear()
-        for copia, imagen in vistas:
-            pixmap = QPixmap()
-            valida = pixmap.loadFromData(imagen, "PNG")
-            self._imagenes.append(pixmap)
-            self._copias.append(copia)
-            self._validas = self._validas and valida
-            fecha = copia.cuando.strftime("%d/%m/%Y %H:%M") if copia.cuando else "Sin fecha"
-            numero = len(self._copias)
-            es_original = copia.clave == self._original
-            nombre = "Original" if es_original else f"Copia {numero}"
-            item = QListWidgetItem(QIcon(pixmap), nombre if valida else f"{nombre}: sin imagen")
-            item.setToolTip(f"{copia.matricula}\n{fecha}" + ("\nLa original se conserva siempre." if es_original else ""))
-            item.setData(Qt.ItemDataRole.UserRole, copia.clave)
-            if not es_original:
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            else:
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked if copia.clave in self._predeterminadas else Qt.CheckState.Unchecked)
-            self.lista.addItem(item)
-        self.lista.blockSignals(False)
-        self.imagen.clear()
-        self.datos_copia.clear()
+        with QSignalBlocker(self.lista):
+            self.lista.clear()
+            for copia, imagen, miniatura in vistas:
+                valida = not imagen.isNull()
+                self._imagenes.append(imagen)
+                self._copias.append(copia)
+                self._validas = self._validas and valida
+                fecha = copia.cuando.strftime("%d/%m/%Y %H:%M") if copia.cuando else "Sin fecha"
+                es_original = copia.clave == self._original
+                nombre = "Original" if es_original else f"Copia {len(self._copias)}"
+                item = QListWidgetItem(QIcon(QPixmap.fromImage(miniatura)), nombre if valida else f"{nombre}: sin imagen")
+                item.setToolTip(f"{copia.matricula}\n{fecha}")
+                item.setData(Qt.ItemDataRole.UserRole, copia.clave)
+                if es_original:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked if copia.clave in self._predeterminadas else Qt.CheckState.Unchecked)
+                self.lista.addItem(item)
+        self._zoom = 1.0
         self._acomodar_miniaturas()
         self.lista.setCurrentRow(0)
         self._actualizar()
@@ -256,24 +307,29 @@ class RevisionCopiasDialog(QDialog):
             "QScrollArea#visorCopia {"
             f"border: 1px solid {colores.PANE_BORDER}; border-radius: {TABLE_RADIUS}px;"
             "}"
+            + zoom_overlay_qss()
             + self._densidad.qss
         ))
 
     def eventFilter(self, objeto, evento):
-        if evento.type() == QEvent.Type.Resize:
-            if objeto is self.visor.viewport():
-                self._pintar_imagen()
-            elif objeto is self.lista.viewport():
-                self._acomodar_miniaturas()
+        if evento.type() == QEvent.Type.Resize and objeto is self.visor.viewport():
+            self._pintar_imagen()
         return super().eventFilter(objeto, evento)
 
+    def resizeEvent(self, evento):
+        super().resizeEvent(evento)
+        self._acomodar_miniaturas()
+
     def _acomodar_miniaturas(self):
-        # La lista lateral desplaza las copias verticalmente.
-        ancho = max(120, min(180, self.width() // 6))
-        alto = max(80, min(140, self.height() // 6))
+        ancho_lista = max(120, min(540, self.width() * 3 // 8))
+        marco = 2 * self.lista.frameWidth() + self.lista.verticalScrollBar().sizeHint().width()
+        disponible = ancho_lista - marco - SPACE_S
+        columnas = min(max(1, disponible // 120), max(1, self.lista.count()))
+        ancho = disponible // columnas
+        alto = min(260, round(ancho * 1.25))
+        self.lista.setFixedWidth(ancho_lista)
         self.lista.setIconSize(QSize(ancho - 2 * SPACE_M, alto))
-        self.lista.setGridSize(QSize(ancho, alto + self.fontMetrics().height() + 2 * SPACE_M))
-        self.lista.setFixedWidth(ancho + self.lista.verticalScrollBar().sizeHint().width() + 2 * SPACE_S)
+        self.lista.setGridSize(QSize(ancho, alto + self.fontMetrics().height() + 3 * SPACE_S))
 
     def _mover(self, paso):
         fila = self.lista.currentRow() + paso
@@ -283,43 +339,75 @@ class RevisionCopiasDialog(QDialog):
     def _mostrar_actual(self, fila):
         if not 0 <= fila < self.lista.count():
             return
-        copia = self._copias[fila]
-        fecha = copia.cuando.strftime("%d/%m/%Y %H:%M") if copia.cuando else "Sin fecha"
-        original = " (original)" if copia.clave == self._original else ""
-        self.datos_copia.setText(f"Copia {fila + 1} de {self.lista.count()}{original}: {copia.matricula} - {fecha}")
+        self._rotular_copia_actual()
         self.anterior.setEnabled(fila > 0)
         self.siguiente.setEnabled(fila + 1 < self.lista.count())
-        self._zoom = 1.0
+        self.imagen.imagen = self._imagenes[fila]
         self._actualizar()
         self._pintar_imagen()
         self.visor.verticalScrollBar().setValue(0)
         self.visor.horizontalScrollBar().setValue(0)
 
+    def _rotular_copia_actual(self):
+        fila = self.lista.currentRow()
+        if fila < 0:
+            self.datos_copia.clear()
+            return
+        copia = self._copias[fila]
+        fecha = copia.cuando.strftime("%d/%m/%Y %H:%M") if copia.cuando else "Sin fecha"
+        estado = " (se conserva)" if copia.clave == self._conservada else ""
+        self.datos_copia.setText(
+            f"Copia {fila + 1} de {self.lista.count()}{estado}\n{copia.matricula} - {fecha}"
+        )
+
     def _pintar_imagen(self):
         fila = self.lista.currentRow()
         if not 0 <= fila < len(self._imagenes):
             return
-        pixmap = self._imagenes[fila]
-        if pixmap.isNull():
-            self.imagen.clear()
+        imagen = self.imagen.imagen
+        if imagen.isNull():
             self.imagen.setText("Imagen no disponible")
             self.imagen.adjustSize()
             return
-        ancho = max(1, round((self.visor.viewport().width() - 2 * SPACE_S) * self._zoom))
-        escalada = pixmap.scaledToWidth(ancho, Qt.TransformationMode.SmoothTransformation)
-        self.imagen.setPixmap(escalada)
-        self.imagen.resize(escalada.size())
+        hueco = self.visor.maximumViewportSize() - QSize(2 * SPACE_S, 2 * SPACE_S)
+        if not hueco.isValid():
+            return
+        tamano = imagen.size().scaled(hueco, Qt.AspectRatioMode.KeepAspectRatio) * self._zoom
+        self.imagen.resize(tamano.expandedTo(QSize(1, 1)))
+        self.imagen.update()
 
     def _ampliar(self, factor):
         self._zoom = max(0.5, min(4.0, self._zoom * factor))
         self._pintar_imagen()
+        self._actualizar_zoom()
 
-    def _marcar_actual(self, marcada):
+    def _ajustar_zoom(self):
+        self._zoom = 1.0
+        self._ampliar(1.0)
+
+    def _actualizar_zoom(self):
+        hay_imagen = not self.imagen.imagen.isNull()
+        self.zoom.btn_in.setEnabled(hay_imagen and self._zoom < 4)
+        self.zoom.btn_out.setEnabled(hay_imagen and self._zoom > 0.5)
+        self.zoom.btn_fit.setEnabled(hay_imagen)
+        self.zoom.value_label.setText(f"{round(self._zoom * 100)}%")
+
+    def _conservar_actual(self):
         item = self.lista.currentItem()
-        if self._pendiente and item is not None and item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-            item.setCheckState(Qt.CheckState.Checked if marcada else Qt.CheckState.Unchecked)
-        else:
-            self._actualizar()
+        if not self.conservar_copia.isEnabled() or item is None:
+            return
+        self._conservada = item.data(Qt.ItemDataRole.UserRole)
+        with QSignalBlocker(self.lista):
+            for fila in range(self.lista.count()):
+                copia = self.lista.item(fila)
+                if copia is item:
+                    copia.setCheckState(Qt.CheckState.Unchecked)
+                    copia.setFlags(copia.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+                else:
+                    copia.setCheckState(Qt.CheckState.Checked)
+                    copia.setFlags(copia.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        self._rotular_copia_actual()
+        self._actualizar()
 
     def usar_predeterminadas(self):
         if not self.predeterminadas.isEnabled():
@@ -329,16 +417,21 @@ class RevisionCopiasDialog(QDialog):
 
     def accept(self):
         if self.aplicar.isEnabled():
-            self._responder(self.seleccionadas())
+            eliminadas = self.seleccionadas()
+            if self._conservada != self._original:
+                self._responder(SeleccionCopias(self._conservada, frozenset(eliminadas)))
+            else:
+                self._responder(eliminadas)
 
     def _responder(self, seleccion):
         if not self._pendiente:
             return
         self._pendiente = False
         self.ayuda.setText("Procesando la corrección. Puede cancelar o cerrar el visor para detenerla.")
-        for i in range(self.lista.count()):
-            item = self.lista.item(i)
-            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+        with QSignalBlocker(self.lista):
+            for i in range(self.lista.count()):
+                item = self.lista.item(i)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
         self._actualizar()
         self.respuesta.emit(seleccion)
 
@@ -364,20 +457,23 @@ class RevisionCopiasDialog(QDialog):
             return set(self._predeterminadas)
         return {self.lista.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lista.count())
                 if self.lista.item(i).checkState() == Qt.CheckState.Checked
-                and self.lista.item(i).data(Qt.ItemDataRole.UserRole) != self._original}
+                and self.lista.item(i).data(Qt.ItemDataRole.UserRole) != self._conservada}
 
-    def _actualizar(self, *_):
-        for i in range(self.lista.count()):
-            original = self.lista.item(i)
-            if original.data(Qt.ItemDataRole.UserRole) == self._original and original.checkState() != Qt.CheckState.Unchecked:
-                original.setCheckState(Qt.CheckState.Unchecked)
+    def _actualizar(self, copia=None):
+        if (
+            copia is not None
+            and copia.data(Qt.ItemDataRole.UserRole) == self._conservada
+            and copia.checkState() != Qt.CheckState.Unchecked
+        ):
+            with QSignalBlocker(self.lista):
+                copia.setCheckState(Qt.CheckState.Unchecked)
         self.aplicar.setEnabled(self._pendiente and self._validas and 0 < len(self.seleccionadas()) < self.lista.count())
         self.predeterminadas.setEnabled(self._pendiente and self._original is not None
                                        and 0 < len(self._predeterminadas) < self.lista.count())
         self.omitir.setEnabled(self._pendiente)
         item = self.lista.currentItem()
-        self.eliminar_copia.blockSignals(True)
-        self.eliminar_copia.setChecked(item is not None and item.checkState() == Qt.CheckState.Checked)
-        self.eliminar_copia.setEnabled(self._pendiente and item is not None
-                                      and bool(item.flags() & Qt.ItemFlag.ItemIsUserCheckable))
-        self.eliminar_copia.blockSignals(False)
+        self.conservar_copia.setEnabled(
+            self._pendiente and self._validas and item is not None
+            and item.data(Qt.ItemDataRole.UserRole) != self._conservada
+        )
+        self._actualizar_zoom()

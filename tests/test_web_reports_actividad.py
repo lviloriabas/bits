@@ -35,7 +35,7 @@ def test_la_espera_informa_cada_quince_segundos_hasta_recibir_el_reporte(monkeyp
 
 
 @pytest.mark.parametrize("final", ["resultado", "fallo", "cancelacion"])
-def test_la_consulta_informa_en_terminal_y_barra_y_detiene_el_arco(
+def test_la_consulta_informa_en_el_resumen_y_la_barra_solo_lleva_el_porcentaje(
     app, tmp_path, monkeypatch, final,
 ):
     ventana = WebReportsWindow(tmp_path)
@@ -51,22 +51,22 @@ def test_la_consulta_informa_en_terminal_y_barra_y_detiene_el_arco(
         texto = "Esperando que AirVault genere el reporte"
         ventana._al_avanzar(texto)
 
-        assert ventana.resumen.isHidden()
-        assert ventana.progreso.text() == f"25% - {texto}"
-        assert ventana.actividad._timer.isActive()
+        assert ventana.resumen.text() == texto
+        assert ventana.progreso.text() == "25%"
+        assert ventana._timer.isActive()
         assert mensajes == [f"Web Reports: {texto}"]
         assert ventana.progreso.value() == 25
 
         if final == "resultado":
             ventana._al_recibir([])
-            assert ventana.progreso.text() == "Consulta terminada: 100%"
+            assert ventana.progreso.text() == "100%"
         elif final == "fallo":
             ventana._al_fallar("AirVault no respondió")
-            assert ventana.progreso.text() == "Consulta interrumpida: 25%"
+            assert ventana.progreso.text() == "25%"
         else:
             ventana._al_cancelar()
-            assert ventana.progreso.text() == "Consulta cancelada: 25%"
-        assert not ventana.actividad._timer.isActive()
+            assert ventana.progreso.text() == "25%"
+        assert not ventana._timer.isActive()
     finally:
         logger.remove(destino)
         ventana._al_terminar()
