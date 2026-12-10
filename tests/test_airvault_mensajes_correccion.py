@@ -177,7 +177,7 @@ def test_el_resumen_no_afirma_que_no_hubo_cambios_si_quedan_copias(
     ventana = gui.WebReportsWindow(tmp_path)
     try:
         ventana._al_corregir([resultado])
-        assert "quedó pendiente de corrección" in ventana.resumen.text()
+        assert ventana.resumen.text() == "1 por corregir."
         assert "no se modific" not in ventana.resumen.text()
         assert "Borrada 1 copia" in avisos[0].informativeText()
         assert "2008159" in avisos[0].informativeText()

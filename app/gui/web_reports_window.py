@@ -936,7 +936,7 @@ class WebReportsWindow(QDialog):
         dialogo = QMessageBox(self)
         dialogo.setIcon(QMessageBox.Icon.Question)
         dialogo.setWindowTitle("Corregir en AirVault")
-        dialogo.setText(resumen_del_plan(plan))
+        dialogo.setText(resumen_del_plan(plan, con_visor=self.mostrar_previas.isChecked()))
         if any(correccion.accion == ACCION_BORRAR for correccion in plan):
             dialogo.setInformativeText(ADVERTENCIA_CORRECCION)
         aceptar = dialogo.addButton(
@@ -954,33 +954,21 @@ class WebReportsWindow(QDialog):
         self._cerrar_cronometro(aprender=True)
         resultados = list(resultados)
         hechos = [resultado for resultado in resultados if resultado.hecho]
-        intentados = [
-            resultado
-            for resultado in resultados
-            if resultado.correccion.accion != ACCION_REVISAR and not resultado.aplazada
+        resueltas = [resultado for resultado in resultados if resultado.ya_resuelta]
+        fallidos = [
+            r for r in resultados if r.correccion.accion != ACCION_REVISAR
+            and not (r.aplazada or r.ya_resuelta or r.hecho)
         ]
-        aplazadas = sum(resultado.aplazada for resultado in resultados)
-        fallidos = [resultado for resultado in intentados if not resultado.hecho]
-        total = len(intentados)
-        unidad = "bitácora" if total == 1 else "bitácoras"
-        if fallidos:
-            pendientes = (
-                "1 quedó pendiente de corrección"
-                if len(fallidos) == 1
-                else f"{len(fallidos)} quedaron pendientes de corrección"
-            )
-            texto = (
-                f"Corregidas {len(hechos)} de {total} {unidad}. "
-                f"{pendientes}."
-            )
-        else:
-            texto = f"Corregidas {len(hechos)} {unidad}."
-        if aplazadas:
-            texto += (
-                " 1 por corregir." if aplazadas == 1
-                else f" {aplazadas} por corregir."
-            )
-            self._quitar_corregidas({id(r.correccion.excepcion) for r in hechos})
+        pendientes = len(fallidos) + sum(resultado.aplazada for resultado in resultados)
+        partes = []
+        if hechos:
+            partes.append("1 corregida." if len(hechos) == 1 else f"{len(hechos)} corregidas.")
+        if resueltas:
+            partes.append("1 ya resuelta." if len(resueltas) == 1 else f"{len(resueltas)} ya resueltas.")
+        if pendientes:
+            partes.append(f"{pendientes} por corregir.")
+        texto = " ".join(partes) or "Sin correcciones."
+        self._quitar_corregidas({id(r.correccion.excepcion) for r in hechos + resueltas})
         self.resumen.setText(texto)
 
         if not fallidos:
@@ -990,18 +978,14 @@ class WebReportsWindow(QDialog):
         aviso.setWindowTitle("Corrección incompleta")
         aviso.setText(texto)
         primero = fallidos[0]
-        aviso.setInformativeText(
-            f"Bitácora {primero.log_number}: {primero.detalle}"
-        )
-        aviso.setDetailedText(
-            "\n".join(
-                f"{resultado.log_number}: {resultado.detalle}"
-                for resultado in fallidos
+        aviso.setInformativeText(f"{primero.log_number} - {primero.detalle}")
+        if len(fallidos) > 1:
+            aviso.setDetailedText(
+                "\n".join(f"{r.log_number} - {r.detalle}" for r in fallidos)
             )
-        )
-        for boton in aviso.findChildren(QPushButton):
-            if "details" in boton.text().casefold():
-                boton.setText("Ver detalles…")
+            for boton in aviso.findChildren(QPushButton):
+                if "details" in boton.text().casefold():
+                    boton.setText("Ver detalles…")
         aviso.exec()
 
     def _quitar_corregidas(self, corregidas: set[int]) -> None:

@@ -343,7 +343,8 @@ def test_cambio_de_documento_entre_revision_y_borrado_impide_aplicarlo(tmp_path)
     eleccion = SeleccionCopias(revisadas[0].clave, frozenset({revisadas[1].clave}))
     with pytest.raises(ControlNoEncontrado, match="cambiaron desde la revisión"):
         corrector._borrar(pagina, correccion, actuales, False, revision=(revisadas, eleccion))
-    assert not pagina.ordenes
+    assert any("location.reload()" in orden for orden in pagina.ordenes)
+    assert not any("onDeletePage" in orden for orden in pagina.ordenes)
     assert not corrector.auditoria.exists()
 
 

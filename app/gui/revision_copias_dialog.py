@@ -4,7 +4,7 @@ from PySide6.QtCore import QEvent, QRect, QSize, QSignalBlocker, Qt, QThreadPool
 from PySide6.QtGui import QIcon, QImage, QKeySequence, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMenu, QProgressBar, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QProgressBar, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QVBoxLayout, QWidget,
 )
 
@@ -108,6 +108,11 @@ class RevisionCopiasDialog(QDialog):
     respuesta = Signal(object)
     cancelar = Signal()
     _imagen_cargada = Signal(object, QImage)
+    ATAJOS = (
+        (("Alt+Left",), "Alt + Izquierda", "Copia anterior"),
+        (("Alt+Right",), "Alt + Derecha", "Copia siguiente"),
+        (("Return", "Enter"), "Enter", "Conservar la copia y pasar a la siguiente bitácora"),
+    )
 
     def __init__(self, casos):
         # Una ventana independiente se minimiza a la barra de tareas de Windows.
@@ -134,6 +139,7 @@ class RevisionCopiasDialog(QDialog):
         self.siguiente = QPushButton("Siguiente")
         self.siguiente.clicked.connect(lambda: self._mover(1))
         self.atajos = QPushButton("Atajos")
+        self.atajos.clicked.connect(self._mostrar_atajos)
         self.progreso = QProgressBar()
         self.progreso.setAccessibleName("Progreso de la revisión")
         self.progreso.setRange(0, len(casos))
@@ -227,22 +233,31 @@ class RevisionCopiasDialog(QDialog):
         self._cargar(0)
 
     def _configurar_atajos(self):
-        menu = QMenu(self.atajos)
-        accesos = (
-            (("Alt+Left",), "Alt + Izquierda", "Ir a la copia anterior", lambda: self._mover(-1)),
-            (("Alt+Right",), "Alt + Derecha", "Ir a la copia siguiente", lambda: self._mover(1)),
-            (("Return", "Enter"), "Enter", "Conservar esta copia y pasar a la siguiente bitácora",
-             self._elegir_y_avanzar),
-        )
+        acciones = (lambda: self._mover(-1), lambda: self._mover(1), self._elegir_y_avanzar)
         self._atajos = []
-        for teclas, rotulo, accion, ejecutar in accesos:
-            menu.addAction(f"{accion}\t{rotulo}", ejecutar)
+        for (teclas, _rotulo, _accion), ejecutar in zip(self.ATAJOS, acciones):
             for tecla in teclas:
                 atajo = QShortcut(QKeySequence(tecla), self)
                 atajo.setAutoRepeat(False)
                 atajo.activated.connect(ejecutar)
                 self._atajos.append(atajo)
-        self.atajos.setMenu(menu)
+
+    def _mostrar_atajos(self):
+        pagina = QDialog(self)
+        pagina.setObjectName("paginaAtajos")
+        pagina.setWindowTitle("Atajos")
+        pagina.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        layout = QGridLayout(pagina)
+        layout.setContentsMargins(*([self._densidad.window_margin] * 4))
+        layout.setHorizontalSpacing(SPACE_M)
+        layout.setVerticalSpacing(SPACE_S)
+        for fila, (_teclas, rotulo, accion) in enumerate(self.ATAJOS):
+            layout.addWidget(QLabel(rotulo), fila, 0)
+            layout.addWidget(QLabel(accion), fila, 1)
+        cerrar = QPushButton("Cerrar")
+        cerrar.clicked.connect(pagina.accept)
+        layout.addWidget(cerrar, len(self.ATAJOS), 0, 1, 2, Qt.AlignmentFlag.AlignRight)
+        pagina.open()
 
     def _cargar(self, fila):
         correccion, self._vistas = self._casos[self._caso]

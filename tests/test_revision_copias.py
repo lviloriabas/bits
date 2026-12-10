@@ -8,6 +8,7 @@ import pytest
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QDialog, QLabel, QPushButton
 
 from app.airvault.correcciones import Copia, SeleccionCopias
 from app.gui.revision_copias_dialog import RevisionCopiasDialog, preparar_vistas
@@ -88,14 +89,19 @@ def test_atajos_y_borrado_de_la_seleccion_parcial(app):
     respuestas = []
     dialogo.respuesta.connect(respuestas.append)
     assert dialogo.atajos.text() == "Atajos"
-    assert {a.text().split("\t")[-1] for a in dialogo.atajos.menu().actions()} == {
-        "Enter", "Alt + Izquierda", "Alt + Derecha",
-    }
+    assert dialogo.atajos.menu() is None
     assert dialogo.predeterminadas.text() == "Seleccionar primera copia para todas"
     assert dialogo.aplicar.text() == "Eliminar duplicadas"
     dialogo.show()
     app.processEvents()
     assert dialogo.progreso.x() < dialogo.anterior.x() < dialogo.siguiente.x() < dialogo.atajos.x()
+    dialogo.atajos.click()
+    pagina = dialogo.findChild(QDialog, "paginaAtajos")
+    assert pagina.isVisible()
+    assert {"Enter", "Alt + Izquierda", "Alt + Derecha"} <= {r.text() for r in pagina.findChildren(QLabel)}
+    assert [b.text() for b in pagina.findChildren(QPushButton)] == ["Cerrar"]
+    assert dialogo.lista.currentRow() == 0
+    pagina.close()
     _elegir(dialogo, 1)
     dialogo.aplicar.click()
     assert respuestas == [{id(primero[0]): SeleccionCopias("1", frozenset({"0"}))}]

@@ -317,6 +317,7 @@ class Resultado:
     hecho: bool = False
     detalle: str = ""
     aplazada: bool = False
+    ya_resuelta: bool = False
 
     @property
     def log_number(self) -> str:
@@ -397,14 +398,18 @@ def planificar(
     return plan
 
 
-def resumen_del_plan(plan: Sequence[Correccion]) -> str:
+def resumen_del_plan(plan: Sequence[Correccion], *, con_visor: bool = False) -> str:
     """Lo que se le enseña a quien tiene que autorizar la corrección."""
     borrar = [c for c in plan if c.accion == ACCION_BORRAR]
     reindexar = sum(c.accion == ACCION_REINDEXAR for c in plan)
     revisar = sum(c.accion == ACCION_REVISAR for c in plan)
 
     lineas: list[str] = []
-    if borrar:
+    if borrar and con_visor:
+        cantidad = len(borrar)
+        unidad = "bitácora duplicada" if cantidad == 1 else "bitácoras duplicadas"
+        lineas.append(f"Revisar {cantidad} {unidad}.")
+    elif borrar:
         copias = sum(c.sobran for c in borrar)
         copia = "copia" if copias == 1 else "copias"
         bitacora = "bitácora" if len(borrar) == 1 else "bitácoras"
@@ -432,7 +437,8 @@ def resumen_del_plan(plan: Sequence[Correccion]) -> str:
 _REJILLA_CARGADA = (
     "document.querySelector('.ui-jqgrid-btable') && "
     "document.querySelector('[id$=Pager_right]') && "
-    "document.querySelector('[id$=Pager_right]').innerText.trim()"
+    "document.querySelector('[id$=Pager_right]').innerText.trim() && "
+    "!document.querySelector('.ui-jqgrid-btable').grid?.hDiv?.loading"
 )
 
 # Lo mismo, despues de pedirle a la pagina que se recargue: la marca que se
@@ -474,23 +480,24 @@ _LEER_REJILLA = r"""(function(){
   return salida;
 })()"""
 
-# Solo se consulta en la discrepancia que puede dejar una limpieza previa.
-# Una fila visible no demuestra que sea la unica si hay paginas sin leer.
-_REJILLA_CON_UNA_FILA = r"""(function(){
+# La cantidad visible solo es concluyente si se leyó toda la rejilla.
+_TOTAL_REJILLA_COMPLETA = r"""(function(){
   var tablas = document.querySelectorAll('.ui-jqgrid-btable');
-  if (tablas.length !== 1) return false;
+  if (tablas.length !== 1) return null;
   var tabla = tablas[0];
   try {
     var total = jQuery(tabla).jqGrid('getGridParam', 'records');
     var visibles = jQuery(tabla).jqGrid('getGridParam', 'reccount');
     if (!/^\d+$/.test(String(total)) || !/^\d+$/.test(String(visibles))) {
-      return false;
+      return null;
     }
     var filas = tabla.querySelectorAll('tr.jqgrow').length;
-    return Number(total) === 1 && Number(visibles) === 1 && filas === 1
-      && !(tabla.grid && tabla.grid.hDiv && tabla.grid.hDiv.loading);
-  } catch (e) { return false; }
+    if (Number(total) !== filas || Number(visibles) !== filas
+        || (tabla.grid && tabla.grid.hDiv && tabla.grid.hDiv.loading)) return null;
+    return filas;
+  } catch (e) { return null; }
 })()"""
+_REJILLA_CON_UNA_FILA = f"({_TOTAL_REJILLA_COMPLETA}) === 1"
 
 # Se selecciona la fila y se llama a la misma funcion que AirVault cuelga de
 # su menu contextual («Delete Page(s)», «Reindex Page(s)»). Se conduce por
@@ -924,10 +931,20 @@ class CorrectorLogPageAudit:
 
         notificar("Cargando copias para revisar…")
         resultados = self._aplicar_pendientes(
-            navegador, version, duplicadas, lambda _texto: None,
-            cancelar, False, lambda _hechas, _total: None, ejecutar=preparar,
+            navegador, version, duplicadas, lambda _texto: None, cancelar, False,
+            lambda hechas, total: notificar(f"Cargando copias ({hechas} de {total})"),
+            ejecutar=preparar,
         )
         casos = [(c, vistas_por_caso[id(c)]) for c in duplicadas if id(c) in vistas_por_caso]
+        if len(casos) != len(duplicadas):
+            resueltas = sum(r.ya_resuelta for r in resultados)
+            pendientes_revision = len(duplicadas) - len(casos) - resueltas
+            estado = [f"{len(casos)} para revisar."]
+            if resueltas:
+                estado.append(f"{resueltas} con una sola copia.")
+            if pendientes_revision:
+                estado.append(f"{pendientes_revision} pendientes.")
+            notificar(" ".join(estado))
         elecciones = self.revisar_lote(casos) if casos else {}
         if cancelar():
             raise ConsultaCancelada()
@@ -1056,7 +1073,9 @@ class CorrectorLogPageAudit:
             )
             pagina = _Pagina(version, target_id, cancelar)
             copias = copias_en(self._rejilla(pagina), correccion.log_number)
-            if not copias:
+            if not copias and (
+                correccion.accion != ACCION_BORRAR or (preparar is None and revision is None)
+            ):
                 return Resultado(
                     correccion,
                     detalle=(
@@ -1123,30 +1142,31 @@ class CorrectorLogPageAudit:
         revision=None,
     ) -> Resultado:
         """Conserva la copia elegida o, por defecto, la más antigua."""
+        esperadas = correccion.sobran + 1
+        verificar_total = False
         if revision is not None:
             anteriores, _seleccion = revision
             por_clave = {c.clave: c for c in anteriores}
-            if len(copias) != len(anteriores) or any(
-                c.clave not in por_clave or not self._misma_copia(c, por_clave[c.clave])
-                for c in copias
-            ) or {c.clave for c in copias} != por_clave.keys():
-                raise ControlNoEncontrado(
-                    "Las copias cambiaron desde la revisión. Vuelva a consultar el reporte."
+            verificar_total = len(anteriores) != esperadas
+            if not self._mismas_copias(copias, por_clave) or (
+                verificar_total and not self._rejilla_completa(pagina, copias)
+            ):
+                copias = self._releer(pagina, correccion.log_number)
+                if not self._mismas_copias(copias, por_clave) or not self._rejilla_completa(pagina, copias):
+                    raise ControlNoEncontrado("Las copias cambiaron desde la revisión.")
+        if revision is None and len(copias) != esperadas:
+            if preparar is not None:
+                comprobadas = self._comprobar_copias_para_revisar(pagina, correccion, copias)
+                if isinstance(comprobadas, Resultado):
+                    return comprobadas
+                copias = comprobadas
+            elif len(copias) == 1 and esperadas >= 2:
+                return self._comprobar_copia_unica(pagina, correccion, copias[0])
+            else:
+                return Resultado(
+                    correccion,
+                    detalle=f"El reporte indica {esperadas} copias y hay {len(copias)}. Use el visor.",
                 )
-        esperadas = correccion.sobran + 1
-        if len(copias) != esperadas:
-            if len(copias) == 1 and esperadas >= 2:
-                return self._comprobar_reporte_desactualizado(
-                    pagina, correccion, copias[0], esperadas,
-                )
-            return Resultado(
-                correccion,
-                detalle=(
-                    f"El reporte indica {esperadas} copias; Web Search "
-                    f"muestra {len(copias)}. No se elimina ninguna porque "
-                    "la cantidad no coincide. Vuelva a consultar el reporte."
-                ),
-            )
         se_queda, sobran = por_antiguedad(copias)
         if se_queda is None:
             return Resultado(
@@ -1216,9 +1236,9 @@ class CorrectorLogPageAudit:
         pendientes = {c.clave: c for c in copias}
         for copia in sobran:
             actuales = self._releer(pagina, correccion.log_number)
-            if (len(actuales) != len(pendientes)
-                    or {c.clave for c in actuales} != set(pendientes)
-                    or any(not self._misma_copia(c, pendientes[c.clave]) for c in actuales)):
+            if not self._mismas_copias(actuales, pendientes) or (
+                verificar_total and not self._rejilla_completa(pagina, actuales)
+            ):
                 raise ControlNoEncontrado(
                     'La búsqueda cambió. Revise las copias y vuelva a consultar el reporte.'
                 )
@@ -1240,9 +1260,9 @@ class CorrectorLogPageAudit:
         quedan = self._releer(pagina, correccion.log_number)
         una = len(sobran) == 1
         cuantas = "1 copia" if una else f"{len(sobran)} copias"
-        if (len(quedan) != len(pendientes)
-                or {c.clave for c in quedan} != set(pendientes)
-                or any(not self._misma_copia(c, pendientes[c.clave]) for c in quedan)):
+        if not self._mismas_copias(quedan, pendientes) or (
+            verificar_total and not self._rejilla_completa(pagina, quedan)
+        ):
             return Resultado(
                 correccion,
                 detalle=(
@@ -1268,53 +1288,64 @@ class CorrectorLogPageAudit:
             ),
         )
 
-    def _comprobar_reporte_desactualizado(
+    def _comprobar_copias_para_revisar(
+        self, pagina: _Pagina, correccion: Correccion, copias: Sequence[Copia],
+    ) -> list[Copia] | Resultado:
+        """Usa la búsqueda completa para mostrar las copias que existen ahora."""
+        actuales = self._releer(pagina, correccion.log_number)
+        if not self._rejilla_completa(pagina, actuales):
+            return Resultado(correccion, detalle="Búsqueda incompleta en Web Search.")
+        if not actuales:
+            return Resultado(correccion, detalle="No aparece en Web Search.")
+        if len(actuales) == 1:
+            if (len(copias) == 1 and self._es_copia_individual(actuales[0])
+                    and self._misma_copia(actuales[0], copias[0])):
+                return Resultado(correccion, detalle="Ya tiene una copia.", ya_resuelta=True)
+            return Resultado(correccion, detalle="La búsqueda cambió. Consulte de nuevo.")
+        return actuales
+
+    @staticmethod
+    def _rejilla_completa(pagina: _Pagina, copias: Sequence[Copia]) -> bool:
+        total = pagina.evaluar(_TOTAL_REJILLA_COMPLETA)
+        return type(total) is int and total == len(copias)
+
+    @classmethod
+    def _mismas_copias(cls, actuales: Sequence[Copia], anteriores: Mapping[str, Copia]) -> bool:
+        return (
+            len(actuales) == len(anteriores)
+            and {c.clave for c in actuales} == anteriores.keys()
+            and all(cls._misma_copia(c, anteriores[c.clave]) for c in actuales)
+        )
+
+    @staticmethod
+    def _es_copia_individual(copia: Copia) -> bool:
+        return bool(copia.clave and copia.documento and copia.imagenes == 1
+                    and copia.tipo.upper() == "LOG PAGE")
+
+    def _comprobar_copia_unica(
         self,
         pagina: _Pagina,
         correccion: Correccion,
         copia: Copia,
-        esperadas: int,
     ) -> Resultado:
         """Confirma solo el caso raro: el reporte duplica una pagina ya limpia.
 
         No se consulta toda la lista ni se recuerda una ausencia para futuras
         corridas. Cada discrepancia se verifica de nuevo sin abrir imagenes.
         """
-        detalle = (
-            f"El reporte indica {esperadas} copias; Web Search muestra 1."
-        )
         if (
-            not copia.clave
-            or copia.imagenes != 1
-            or copia.tipo.upper() != "LOG PAGE"
+            not self._es_copia_individual(copia)
             or pagina.evaluar(_REJILLA_CON_UNA_FILA) is not True
         ):
-            return Resultado(
-                correccion,
-                detalle=(
-                    detalle + " No se pudo confirmar que sea la única copia; "
-                    "no se elimina nada."
-                ),
-            )
+            return Resultado(correccion, detalle="No se pudo confirmar que sea la única copia.")
         actuales = self._releer(pagina, correccion.log_number)
         if (
             len(actuales) != 1
             or not self._misma_copia(actuales[0], copia)
             or pagina.evaluar(_REJILLA_CON_UNA_FILA) is not True
         ):
-            return Resultado(
-                correccion,
-                detalle=(
-                    detalle + " La búsqueda cambió o quedó incompleta. Vuelva a consultar el reporte."
-                ),
-            )
-        return Resultado(
-            correccion,
-            detalle=(
-                f"Reporte desactualizado: indica {esperadas} copias, pero Web Search muestra una sola. "
-                "Vuelva a consultar el reporte con «Actualizar» activado."
-            ),
-        )
+            return Resultado(correccion, detalle="La búsqueda cambió o quedó incompleta.")
+        return Resultado(correccion, detalle="Ya tiene una copia.", ya_resuelta=True)
 
     @staticmethod
     def _misma_copia(actual: Copia, anterior: Copia) -> bool:

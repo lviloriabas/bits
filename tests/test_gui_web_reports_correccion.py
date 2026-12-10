@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+from contextlib import nullcontext
 from time import monotonic
+from urllib.parse import parse_qs, urlsplit
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor
@@ -157,17 +160,22 @@ def test_la_casilla_de_cabecera_refleja_y_cambia_la_seleccion_de_ambos_tipos(app
 def test_la_tabla_larga_devuelve_el_control_antes_de_terminar(app, tmp_path, monkeypatch):
     monkeypatch.setattr(modulo_ventana, "FILAS_POR_TURNO", 1)
     ventana = WebReportsWindow(tmp_path)
+    turnos = []
+
+    class Temporizador:
+        @staticmethod
+        def singleShot(_demora, _ventana, callback):
+            turnos.append(callback)
+
+    monkeypatch.setattr(modulo_ventana, "QTimer", Temporizador)
     ventana._al_recibir(_excepciones(
         ("HP-9913CMP", "DUPLICATED 2008159(3x)"),
         ("HP-9913CMP", "DUPLICATED 2008158(2x)"),
     ))
     assert not ventana.boton_corregir_todas.isEnabled()
-    observaciones = []
-    QTimer.singleShot(0, lambda: observaciones.append(ventana.tabla.item(1, COLUMNA_BITACORA)))
-    limite = monotonic() + 2
-    while not ventana.boton_corregir_todas.isEnabled() and monotonic() < limite:
-        QTest.qWait(20)
-    assert observaciones == [None]
+    assert ventana.tabla.item(1, COLUMNA_BITACORA) is None
+    assert len(turnos) == 1
+    turnos.pop()()
     assert ventana.boton_corregir_todas.isEnabled()
     assert ventana.tabla.item(1, COLUMNA_BITACORA) is not None
     ventana.close()
@@ -177,9 +185,10 @@ def test_una_correccion_completa_no_abre_otro_aviso(
     app, tmp_path, monkeypatch
 ) -> None:
     ventana = WebReportsWindow(tmp_path)
-    plan = modulo_ventana.planificar(
+    ventana._al_recibir(
         _excepciones(("HP-9913CMP", "DUPLICATED 2008159(2x)"))
     )
+    plan = ventana.plan()
 
     class _SinAviso:
         Icon = modulo_ventana.QMessageBox.Icon
@@ -194,7 +203,9 @@ def test_una_correccion_completa_no_abre_otro_aviso(
     )
     try:
         ventana._al_corregir([Resultado(plan[0], hecho=True)])
-        assert "Corregidas 1 bitácora" in ventana.resumen.text()
+        assert ventana.resumen.text() == "1 corregida."
+        assert ventana.plan() == []
+        assert ventana.tabla.rowCount() == 0
     finally:
         ventana.close()
 
@@ -351,7 +362,7 @@ def test_el_cuadro_resume_las_acciones_y_avisa_del_borrado(app, tmp_path) -> Non
         ventana.boton_corregir.click()
 
         assert avisos == [
-            ("Borrar 2 copias de 1 bitácora.\nReindexar 1 bitácora.", ADVERTENCIA_CORRECCION),
+            ("Revisar 1 bitácora duplicada.\nReindexar 1 bitácora.", ADVERTENCIA_CORRECCION),
             ("Reindexar 1 bitácora.", ""),
         ]
         assert ventana.hilo() is None
@@ -394,6 +405,121 @@ def test_solo_se_corrigen_las_elegidas(app, tmp_path, monkeypatch) -> None:
         assert ventana.hilo() is None
     finally:
         ventana.close()
+
+
+def test_revisa_cinco_bitacoras_separadas_y_corrige_las_copias_actuales(app, tmp_path, monkeypatch):
+    from app.airvault import correcciones as remotas
+    from tests.test_revision_copias import _vistas
+
+    numeros = [str(2008150 + i) for i in range(6)]
+    previstas = [2, 4, 2, 3, 2, 2]
+    actuales = [2, 2, 3, 3, 2, 2]
+    rejillas = {
+        numero: [{
+            "fila": str(i), "clave": f"{numero}-{i}", "documento": f"{numero}{i}",
+            "log": numero, "matricula": "HP-9913CMP", "cuando": f"2025-01-0{i + 1}",
+            "imagenes": "1", "tipo": "LOG PAGE",
+        } for i in range(cantidad)]
+        for numero, cantidad in zip(numeros, actuales)
+    }
+    consultas = []
+    borradas = []
+    imagen = _vistas(2)[0][1]
+
+    class Navegador:
+        def abrir(self, *_args, **_kwargs):
+            return {}
+
+        def abrir_pestana(self, url, _version=None, **_kwargs):
+            parametros = parse_qs(urlsplit(url).query)["searchParams"][0]
+            filtros = dict(campo.split("=", 1) for campo in parametros.split("\t"))
+            assert filtros["3"] == filtros["4"]
+            return filtros["3"]
+
+    class Pagina:
+        def __init__(self, _version, numero, _cancelar):
+            self.numero = numero
+            self.incompleta = numero == numeros[2]
+            consultas.append(numero)
+
+        def esperar(self, *_args):
+            return True
+
+        def cerrar(self, *, forzar):
+            assert forzar
+
+        def evaluar(self, expresion):
+            filas = rejillas[self.numero]
+            if expresion == remotas._LEER_REJILLA:
+                return list(filas[:1] if self.incompleta else filas)
+            if expresion == remotas._TOTAL_REJILLA_COMPLETA:
+                return None if self.incompleta else len(filas)
+            if "location.reload()" in expresion:
+                self.incompleta = False
+            if expresion == remotas._MENSAJE:
+                return ""
+            if expresion.startswith(remotas._CONFIRMAR_BORRADO.splitlines()[0]):
+                argumentos = expresion.rsplit("\n})(", 1)[1][:-1]
+                quitar, conservar, _textos = json.loads(f"[{argumentos}]")
+                assert quitar != conservar
+                assert conservar == f"{self.numero}-0"
+                fila = next(fila for fila in filas if fila["clave"] == quitar)
+                borradas.append(quitar)
+                filas.remove(fila)
+            return "OK"
+
+    monkeypatch.setattr(remotas, "_NavegadorDeCorrecciones", lambda _perfil: nullcontext(Navegador()))
+    monkeypatch.setattr(remotas, "esperar_acceso", lambda *_: None)
+    monkeypatch.setattr(remotas, "_Pagina", Pagina)
+    monkeypatch.setattr(remotas, "_paralelismo_correcciones", lambda _n: 2)
+    monkeypatch.setattr(remotas, "app_root", lambda: tmp_path)
+    monkeypatch.setattr(remotas.CorrectorLogPageAudit, "_imagen_previa", lambda *_: imagen)
+    monkeypatch.setattr(WebReportsWindow, "_autorizado", lambda *_: True)
+    avisos = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda aviso: avisos.append(aviso.informativeText()) or 0)
+
+    ventana = WebReportsWindow(tmp_path)
+    ventana.mostrar_previas.setChecked(True)
+    ventana._al_recibir(_excepciones(*[
+        ("HP-9913CMP", f"DUPLICATED {numero}({cantidad}x)")
+        for numero, cantidad in zip(numeros, previstas)
+    ]))
+    ventana.show()
+    app.processEvents()
+
+    def esperar(condicion):
+        limite = monotonic() + 5
+        while not condicion() and monotonic() < limite:
+            QTest.qWait(20)
+        assert condicion()
+
+    try:
+        for fila in range(ventana.tabla.rowCount()):
+            if ventana.tabla.item(fila, COLUMNA_BITACORA).text() != numeros[-1]:
+                item = ventana.tabla.item(fila, COLUMNA_SELECCION)
+                QTest.mouseClick(ventana.tabla.viewport(), Qt.MouseButton.LeftButton,
+                                 pos=ventana.tabla.visualItemRect(item).center())
+        assert [c.log_number for c in ventana.plan_seleccionado()] == numeros[:-1]
+        ventana.boton_corregir.click()
+        esperar(lambda: ventana._revision_actual is not None)
+        dialogo = ventana._revision_actual
+        for i, numero in enumerate(numeros[:-1], start=1):
+            assert dialogo.progreso.text().startswith(f"{numero} ({i} de 5)")
+            assert dialogo.lista.count() == actuales[i - 1]
+            QTest.keyClick(dialogo.lista, Qt.Key.Key_Return)
+        assert borradas == []
+        dialogo.aplicar.click()
+        esperar(lambda: ventana._worker is None)
+        assert len(borradas) == sum(actuales[:-1]) - 5
+        assert all(len(rejillas[numero]) == 1 for numero in numeros[:-1])
+        assert len(rejillas[numeros[-1]]) == 2
+        assert numeros[-1] not in consultas
+        assert [c.log_number for c in ventana.plan()] == [numeros[-1]]
+        assert ventana.resumen.text() == "5 corregidas."
+        assert avisos == []
+    finally:
+        ventana.close()
+        esperar(lambda: ventana._worker is None)
 
 
 def test_sin_filas_elegidas_lo_dice_y_no_corrige(app, tmp_path) -> None:
