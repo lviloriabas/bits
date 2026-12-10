@@ -106,21 +106,22 @@ def test_las_casillas_acumulan_filas_y_conservan_su_bitacora_al_ordenar(app, tmp
         ventana.close()
 
 
-def test_la_columna_de_casillas_comparte_el_fondo_de_la_fila_seleccionada(app, tmp_path):
+def test_la_fila_marcada_no_recibe_otro_resaltado_bajo_el_cursor(app, tmp_path):
     ventana = WebReportsWindow(tmp_path)
     try:
         ventana._al_recibir(_excepciones(("HP-9913CMP", "DUPLICATED 2008159(3x)")))
         tabla = ventana.tabla
         tabla.selectRow(0)
 
-        for columna in (COLUMNA_SELECCION, COLUMNA_BITACORA):
+        estados_nativos = QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver
+        for columna in range(tabla.columnCount()):
             indice = tabla.model().index(0, columna)
             opcion = QStyleOptionViewItem()
             opcion.initFrom(tabla)
-            opcion.state |= QStyle.StateFlag.State_Selected
+            opcion.state |= estados_nativos
             tabla.itemDelegateForIndex(indice).initStyleOption(opcion, indice)
 
-            assert not (opcion.state & QStyle.StateFlag.State_Selected)
+            assert not (opcion.state & estados_nativos)
             assert opcion.backgroundBrush.color() == QColor(blend(checked_row_color(), paleta().TABLE_BASE_BG, 0.45))
     finally:
         ventana.close()

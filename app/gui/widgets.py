@@ -1075,16 +1075,14 @@ class FlatSelectionDelegate(QStyledItemDelegate):
 
     def initStyleOption(self, option, index) -> None:  # noqa: N802 - API Qt
         super().initStyleOption(option, index)
+        # El cursor se pinta por fila. Si este estado llega al estilo nativo,
+        # dibuja otro resaltado encima de la celda, incluso si está marcada.
+        option.state &= ~QStyle.StateFlag.State_MouseOver
         seleccionada = (
             option.state & QStyle.StateFlag.State_Selected
             or self._fila_seleccionada(index)
         )
         if not seleccionada:
-            # El estilo nativo pinta el hover celda a celda, que es lo que
-            # dejaba un solo cuadro azul bajo el cursor en vez de la fila
-            # entera. Se le quita el estado y lo pinta esta clase, que sí
-            # sabe de filas.
-            option.state &= ~QStyle.StateFlag.State_MouseOver
             if self._fila_marcada(index):
                 # Marcada es una decisión, como la selección: el color de
                 # estado de la celda cede y la fila queda de un solo tono.
