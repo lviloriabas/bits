@@ -121,9 +121,7 @@ CORREGIR_SELECCION_TOOLTIP = (
     "Corrige las filas seleccionadas. Marque las casillas para elegir varias."
 )
 
-ADVERTENCIA_CORRECCION = (
-    "Las copias borradas no se pueden recuperar desde BITS."
-)
+ADVERTENCIA_CORRECCION = "El borrado es irreversible en BITS."
 
 # Las dos columnas que llevan a Web Search, y lo que abre cada una: la
 # página, sus copias; el rango, el libro entero al que pertenece.
@@ -867,12 +865,7 @@ class WebReportsWindow(QDialog):
             dialogo.deleteLater()
 
     def _autorizado(self, plan: list[Correccion]) -> bool:
-        """Lo que va a pasar, por escrito, antes de tocar nada.
-
-        Con la lista entera detrás del botón de detalles: el resumen dice
-        cuánto, y quien autoriza tiene derecho a ver qué bitácoras son sin
-        salir del cuadro.
-        """
+        """Pide confirmar las correcciones antes de abrir AirVault."""
         dialogo = QMessageBox(self)
         dialogo.setIcon(QMessageBox.Icon.Question)
         dialogo.setWindowTitle("Corregir en AirVault")
@@ -882,7 +875,7 @@ class WebReportsWindow(QDialog):
         aceptar = dialogo.addButton(
             "Corregir", QMessageBox.ButtonRole.AcceptRole
         )
-        dialogo.addButton("No corregir", QMessageBox.ButtonRole.RejectRole)
+        dialogo.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
         dialogo.exec()
         return dialogo.clickedButton() is aceptar
 

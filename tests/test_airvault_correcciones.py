@@ -164,16 +164,15 @@ def test_el_resumen_cuenta_copias_y_paginas_por_separado() -> None:
         )
     )
 
-    texto = resumen_del_plan(plan)
-
-    # Tres copias sobrantes (2 + 1) de dos bitácoras, y una reindexada.
-    assert "borrar 3 copias sobrantes de 2 bitácoras" in texto
-    assert "reindexar 1 página mal indexada" in texto
-    assert "Queda 1 caso para revisar" in texto
+    assert resumen_del_plan(plan).splitlines() == [
+        "Borrar 3 copias de 2 bitácoras.",
+        "Reindexar 1 bitácora.",
+        "1 caso para revisión manual.",
+    ]
 
 
 def test_sin_nada_que_corregir_el_resumen_lo_dice() -> None:
-    assert "No hay nada que corregir" in resumen_del_plan([])
+    assert resumen_del_plan([]) == "No hay correcciones automáticas."
 
 
 # ── lo que se lee de la pantalla de búsqueda ────────────────────────

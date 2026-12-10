@@ -399,36 +399,24 @@ def planificar(
 def resumen_del_plan(plan: Sequence[Correccion]) -> str:
     """Lo que se le enseña a quien tiene que autorizar la corrección."""
     borrar = [c for c in plan if c.accion == ACCION_BORRAR]
-    reindexar = [c for c in plan if c.accion == ACCION_REINDEXAR]
-    revisar = [c for c in plan if c.accion == ACCION_REVISAR]
-    copias = sum(c.sobran for c in borrar)
+    reindexar = sum(c.accion == ACCION_REINDEXAR for c in plan)
+    revisar = sum(c.accion == ACCION_REVISAR for c in plan)
 
-    partes: list[str] = []
+    lineas: list[str] = []
     if borrar:
-        copia = "copia sobrante" if copias == 1 else "copias sobrantes"
+        copias = sum(c.sobran for c in borrar)
+        copia = "copia" if copias == 1 else "copias"
         bitacora = "bitácora" if len(borrar) == 1 else "bitácoras"
-        partes.append(
-            f"borrar {copias} {copia} de {len(borrar)} {bitacora}"
-        )
+        lineas.append(f"Borrar {copias} {copia} de {len(borrar)} {bitacora}.")
     if reindexar:
-        cantidad = len(reindexar)
-        pagina = "página mal indexada" if cantidad == 1 else (
-            "páginas mal indexadas"
-        )
-        partes.append(f"reindexar {cantidad} {pagina}")
-    if not partes:
-        texto = "No hay nada que corregir automáticamente."
-    else:
-        texto = "Se va a " + " y ".join(partes) + "."
+        bitacora = "bitácora" if reindexar == 1 else "bitácoras"
+        lineas.append(f"Reindexar {reindexar} {bitacora}.")
+    if not lineas:
+        lineas.append("No hay correcciones automáticas.")
     if revisar:
-        if len(revisar) == 1:
-            texto += " Queda 1 caso para revisar a mano; no se toca."
-        else:
-            texto += (
-                f" Quedan {len(revisar)} casos para revisar a mano; no se "
-                "tocan."
-            )
-    return texto
+        caso = "caso" if revisar == 1 else "casos"
+        lineas.append(f"{revisar} {caso} para revisión manual.")
+    return "\n".join(lineas)
 
 
 # ── leer la pantalla ────────────────────────────────────────────────

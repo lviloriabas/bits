@@ -6,7 +6,7 @@ from datetime import datetime
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QTimer, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
+from PySide6.QtWidgets import QMessageBox, QStyle, QStyleOptionViewItem
 
 from app.gui import web_reports_window as modulo_ventana
 from app.airvault.config import AirVaultConfig
@@ -122,13 +122,6 @@ def test_la_tabla_larga_devuelve_el_control_antes_de_terminar(app, tmp_path, mon
     assert ventana.boton_corregir_todas.isEnabled()
     assert ventana.tabla.item(1, COLUMNA_BITACORA) is not None
     ventana.close()
-
-
-def test_el_aviso_de_borrado_es_breve() -> None:
-    assert ADVERTENCIA_CORRECCION == (
-        "Las copias borradas no se pueden recuperar desde BITS."
-    )
-    assert "archiv" not in ADVERTENCIA_CORRECCION.casefold()
 
 
 def test_una_correccion_completa_no_abre_otro_aviso(
@@ -265,12 +258,15 @@ def test_no_autorizar_no_abre_el_navegador(app, tmp_path, monkeypatch) -> None:
         ventana.close()
 
 
-def test_el_cuadro_de_aviso_enumera_lo_que_se_va_a_hacer(
-    app, tmp_path, monkeypatch
-) -> None:
-    visto: dict[str, object] = {}
-
+def test_el_cuadro_resume_las_acciones_y_avisa_del_borrado(app, tmp_path) -> None:
     ventana = WebReportsWindow(tmp_path)
+    avisos = []
+
+    def leer_y_cancelar():
+        dialogo = next(d for d in ventana.findChildren(QMessageBox) if d.isVisible())
+        avisos.append((dialogo.text(), dialogo.informativeText()))
+        dialogo.reject()
+
     try:
         ventana._al_recibir(
             _excepciones(
@@ -279,18 +275,17 @@ def test_el_cuadro_de_aviso_enumera_lo_que_se_va_a_hacer(
             )
         )
 
-        def _mirar(self, plan):
-            visto["plan"] = list(plan)
-            return False
+        QTimer.singleShot(0, leer_y_cancelar)
+        ventana.boton_corregir_todas.click()
+        _elegir(ventana, TIPO_MAL_INDEXADA)
+        QTimer.singleShot(0, leer_y_cancelar)
+        ventana.boton_corregir.click()
 
-        monkeypatch.setattr(WebReportsWindow, "_autorizado", _mirar)
-        ventana._corregir_todas()
-
-        descripciones = [
-            correccion.descripcion for correccion in visto["plan"]
+        assert avisos == [
+            ("Borrar 2 copias de 1 bitácora.\nReindexar 1 bitácora.", ADVERTENCIA_CORRECCION),
+            ("Reindexar 1 bitácora.", ""),
         ]
-        assert "conservar la más antigua de 3 copias" in descripciones[0]
-        assert "de HP-9813CMP a HP-1523CMP" in descripciones[1]
+        assert ventana.hilo() is None
     finally:
         ventana.close()
 
