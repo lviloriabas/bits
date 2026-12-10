@@ -51,15 +51,21 @@ def test_un_clic_elige_enter_avanza_y_anterior_permite_cambiar(app):
     assert dialogo.lista.item(0).checkState() == Qt.CheckState.Checked
     QTest.keyClick(dialogo.lista, Qt.Key.Key_Return)
     assert dialogo.lista.currentRow() == 1
-    QTest.keyClick(dialogo.lista, Qt.Key.Key_Enter)
+    assert "se conserva la copia 1" in dialogo.datos_copia.text()
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
     assert "2008160" in dialogo.windowTitle()
-    assert not dialogo.aplicar.isEnabled()
+    assert dialogo.aplicar.isEnabled()
+    assert dialogo.progreso.value() == 1
     assert respuestas == []
-    _elegir(dialogo, 2)
+    dialogo.lista.setCurrentRow(2)
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Enter)
     assert dialogo.lista.item(2).checkState() == Qt.CheckState.Checked
-    for _ in range(3):
+    assert dialogo.progreso.value() == 2
+    for _ in range(2):
         dialogo.anterior.click()
+    QTest.keyClick(dialogo.lista, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
     assert "2008159" in dialogo.windowTitle()
+    assert dialogo.lista.currentRow() == 0
     assert dialogo.lista.item(0).checkState() == Qt.CheckState.Checked
     _elegir(dialogo, 1)
     assert dialogo.lista.item(0).checkState() == Qt.CheckState.Unchecked
@@ -71,6 +77,26 @@ def test_un_clic_elige_enter_avanza_y_anterior_permite_cambiar(app):
         id(primero[0]): SeleccionCopias("1", frozenset({"0"})),
         id(segundo[0]): SeleccionCopias("2", frozenset({"0", "1"})),
     }]
+
+
+def test_atajos_y_borrado_de_la_seleccion_parcial(app):
+    primero = _caso("2008159", 2)
+    segundo = _caso("2008160", 2)
+    dialogo = RevisionCopiasDialog([primero, segundo])
+    respuestas = []
+    dialogo.respuesta.connect(respuestas.append)
+    assert dialogo.atajos.text() == "Atajos"
+    assert {a.text().split("\t")[-1] for a in dialogo.atajos.menu().actions()} == {
+        "Enter", "Alt + Izquierda", "Alt + Derecha",
+    }
+    assert dialogo.predeterminadas.text() == "Seleccionar primera copia para todas"
+    dialogo.show()
+    app.processEvents()
+    _elegir(dialogo, 1)
+    dialogo.aplicar.click()
+    assert respuestas == [{id(primero[0]): SeleccionCopias("1", frozenset({"0"}))}]
+    dialogo.mostrar_avance(1, 1)
+    assert dialogo.progreso.text() == "100%"
 
 
 def test_imagen_ilegible_solo_permite_omitir(app):

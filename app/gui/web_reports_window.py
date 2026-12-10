@@ -872,8 +872,9 @@ class WebReportsWindow(QDialog):
         intentados = [
             resultado
             for resultado in resultados
-            if resultado.correccion.accion != ACCION_REVISAR
+            if resultado.correccion.accion != ACCION_REVISAR and not resultado.aplazada
         ]
+        aplazadas = sum(resultado.aplazada for resultado in resultados)
         fallidos = [resultado for resultado in intentados if not resultado.hecho]
         total = len(intentados)
         unidad = "bitácora" if total == 1 else "bitácoras"
@@ -889,6 +890,12 @@ class WebReportsWindow(QDialog):
             )
         else:
             texto = f"Corregidas {len(hechos)} {unidad}."
+        if aplazadas:
+            texto += (
+                " 1 por corregir." if aplazadas == 1
+                else f" {aplazadas} por corregir."
+            )
+            self._quitar_corregidas({id(r.correccion.excepcion) for r in hechos})
         self.resumen.setText(texto)
 
         if not fallidos:
@@ -911,6 +918,18 @@ class WebReportsWindow(QDialog):
             if "details" in boton.text().casefold():
                 boton.setText("Ver detalles…")
         aviso.exec()
+
+    def _quitar_corregidas(self, corregidas: set[int]) -> None:
+        if not corregidas:
+            return
+        self._plan = [c for c in self._plan if id(c.excepcion) not in corregidas]
+        self._aplicables_ids.difference_update(corregidas)
+        with QSignalBlocker(self.tabla.selectionModel()):
+            for fila in range(self.tabla.rowCount() - 1, -1, -1):
+                item = self.tabla.item(fila, COLUMNA_SELECCION)
+                if item is not None and id(item.data(Qt.ItemDataRole.UserRole)) in corregidas:
+                    self.tabla.removeRow(fila)
+        self._actualizar_botones_correccion()
 
     def _al_fallar_correccion(self, mensaje: str) -> None:
         """Un fallo del corrector no se presenta como fallo de consulta."""
@@ -1022,6 +1041,8 @@ class WebReportsWindow(QDialog):
         if isinstance(self._worker, CorreccionWorker) and total > 0:
             self.progreso.setRange(0, 100)
             self.progreso.setValue(100 * hechas // total)
+            if self._revision_actual is not None:
+                self._revision_actual.mostrar_avance(hechas, total)
 
     def _al_leer_paginas(self, leidas: int, total: int, reporte: int, reportes: int) -> None:
         self._paginas_leidas[reporte] = leidas

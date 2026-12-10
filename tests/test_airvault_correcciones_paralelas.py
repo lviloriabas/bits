@@ -542,8 +542,8 @@ def test_cancelar_despierta_al_worker_que_espera_confirmacion(app):
             revision.result(timeout=3)
 
 
-@pytest.mark.parametrize("cancelar_revision", [False, True])
-def test_el_lote_revisa_todas_las_copias_antes_de_escribir(monkeypatch, cancelar_revision):
+@pytest.mark.parametrize("modo", ["completo", "parcial", "cancelado"])
+def test_el_lote_revisa_todas_las_copias_antes_de_escribir(monkeypatch, modo):
     from datetime import datetime
     from app.airvault.correcciones import Copia, SeleccionCopias
 
@@ -580,8 +580,10 @@ def test_el_lote_revisa_todas_las_copias_antes_de_escribir(monkeypatch, cancelar
     def revisar(casos):
         assert [c for c, _ in casos] == [primero, segundo]
         assert escritura == []
-        if cancelar_revision:
+        if modo == "cancelado":
             cancelado.set()
+        if modo == "parcial":
+            return {id(primero): eleccion}
         return {id(primero): eleccion, id(segundo): None}
 
     monkeypatch.setattr(correcciones, "_NavegadorDeCorrecciones", Navegador)
@@ -589,10 +591,14 @@ def test_el_lote_revisa_todas_las_copias_antes_de_escribir(monkeypatch, cancelar
     corrector = CorrectorLogPageAudit(AirVaultConfig(), ResolutorFlota())
     monkeypatch.setattr(corrector, "_un_caso", atender)
     corrector.revisar_lote = revisar
-    if cancelar_revision:
+    if modo == "cancelado":
         with pytest.raises(ConsultaCancelada):
             corrector.aplicar(plan, cancelar=cancelado.is_set, ensayo=False)
         assert escritura == []
     else:
-        corrector.aplicar(plan, cancelar=cancelado.is_set, ensayo=False)
-        assert set(escritura) == {(primero, (copias, eleccion)), (mover, None)}
+        resultados = corrector.aplicar(plan, cancelar=cancelado.is_set, ensayo=False)
+        esperadas = {(primero, (copias, eleccion))}
+        if modo == "completo":
+            esperadas.add((mover, None))
+        assert set(escritura) == esperadas
+        assert [r.aplazada for r in resultados] == [False, True, modo == "parcial"]

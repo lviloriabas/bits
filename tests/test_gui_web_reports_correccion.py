@@ -170,6 +170,26 @@ def test_una_correccion_completa_no_abre_otro_aviso(
         ventana.close()
 
 
+def test_corregir_parte_deja_las_bitacoras_aplazadas_en_la_tabla(app, tmp_path, monkeypatch):
+    ventana = WebReportsWindow(tmp_path)
+    ventana._al_recibir(_excepciones(
+        ("HP-9913CMP", "DUPLICATED 2008159(2x)"),
+        ("HP-9913CMP", "DUPLICATED 2008158(2x)"),
+    ))
+    completa, aplazada = ventana.plan()
+
+    def aviso(*_):
+        raise AssertionError("Aplazar una bitácora no es un fallo")
+
+    monkeypatch.setattr(modulo_ventana, "QMessageBox", aviso)
+    ventana._al_corregir([Resultado(completa, hecho=True), Resultado(aplazada, aplazada=True)])
+    assert ventana.plan() == [aplazada]
+    assert ventana.tabla.rowCount() == 1
+    assert ventana.tabla.item(0, COLUMNA_BITACORA).text() == aplazada.log_number
+    assert "1 por corregir" in ventana.resumen.text()
+    assert ventana.boton_corregir_todas.isEnabled()
+
+
 def test_el_aviso_de_fallo_muestra_el_primer_motivo(
     app, tmp_path, monkeypatch
 ) -> None:

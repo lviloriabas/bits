@@ -4,7 +4,7 @@ from PySide6.QtCore import QEvent, QRect, QSize, QSignalBlocker, Qt, QThreadPool
 from PySide6.QtGui import QIcon, QImage, QKeySequence, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QMenu, QProgressBar, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QVBoxLayout, QWidget,
 )
 
@@ -126,6 +126,21 @@ class RevisionCopiasDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*([self._densidad.window_margin] * 4))
         layout.setSpacing(SPACE_S)
+        navegacion = QHBoxLayout()
+        navegacion.setSpacing(SPACE_S)
+        self.anterior = QPushButton("Anterior")
+        self.anterior.clicked.connect(lambda: self._mover(-1))
+        self.siguiente = QPushButton("Siguiente")
+        self.siguiente.clicked.connect(lambda: self._mover(1))
+        self.atajos = QPushButton("Atajos")
+        navegacion.addWidget(self.anterior)
+        navegacion.addWidget(self.siguiente)
+        self.progreso = QProgressBar()
+        self.progreso.setAccessibleName("Progreso de la revisión")
+        self.progreso.setRange(0, len(casos))
+        navegacion.addWidget(self.progreso, 1)
+        navegacion.addWidget(self.atajos)
+        layout.addLayout(navegacion)
         contenido = QHBoxLayout()
         contenido.setSpacing(SPACE_S)
         self.lista = QListWidget()
@@ -141,19 +156,9 @@ class RevisionCopiasDialog(QDialog):
         contenido.addWidget(self.lista)
         detalle = QVBoxLayout()
         detalle.setSpacing(SPACE_S)
-        navegacion = QHBoxLayout()
-        navegacion.setSpacing(SPACE_S)
-        self.anterior = QPushButton("Anterior")
-        self.anterior.clicked.connect(lambda: self._mover(-1))
-        self.siguiente = QPushButton("Siguiente")
-        self.siguiente.clicked.connect(lambda: self._mover(1))
         self.datos_copia = QLabel()
         self.datos_copia.setWordWrap(True)
-        navegacion.addWidget(self.anterior)
-        navegacion.addWidget(self.datos_copia, 1)
-        navegacion.addWidget(QLabel("Enter para avanzar"))
-        navegacion.addWidget(self.siguiente)
-        detalle.addLayout(navegacion)
+        detalle.addWidget(self.datos_copia)
         self.visor = ZoomableScrollArea()
         self.visor.setObjectName("visorCopia")
         self.visor.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -189,7 +194,7 @@ class RevisionCopiasDialog(QDialog):
         layout.addLayout(contenido, 1)
         botones = QHBoxLayout()
         botones.setSpacing(SPACE_S)
-        self.predeterminadas = QPushButton("Predeterminada para todas")
+        self.predeterminadas = QPushButton("Seleccionar primera copia para todas")
         self.predeterminadas.setToolTip(
             "Elige la primera copia de cada bitácora pendiente."
         )
@@ -202,27 +207,40 @@ class RevisionCopiasDialog(QDialog):
         self.boton_cancelar.clicked.connect(self.reject)
         self.aplicar = QPushButton("Eliminar sobrantes")
         self.aplicar.setObjectName("primaryButton")
+        self.aplicar.setToolTip("Elimina los sobrantes de las bitácoras con una copia elegida.")
         self.aplicar.clicked.connect(self.accept)
         botones.addWidget(self.boton_cancelar)
         botones.addWidget(self.omitir)
         botones.addWidget(self.aplicar)
         for boton in (
-            self.anterior, self.siguiente, self.predeterminadas,
+            self.anterior, self.siguiente, self.atajos, self.predeterminadas,
             self.boton_cancelar, self.omitir, self.aplicar,
         ):
             boton.setAutoDefault(False)
         layout.addLayout(botones)
         self.lista.itemClicked.connect(self._elegir)
         self.lista.currentRowChanged.connect(self._mostrar_actual)
-        self._atajos = []
-        for tecla in ("Return", "Enter"):
-            atajo = QShortcut(QKeySequence(tecla), self)
-            atajo.setAutoRepeat(False)
-            atajo.activated.connect(lambda: self._mover(1))
-            self._atajos.append(atajo)
+        self._configurar_atajos()
         gestor_tema().cambiado.connect(self._tema)
         self._tema()
         self._cargar(0)
+
+    def _configurar_atajos(self):
+        menu = QMenu(self.atajos)
+        accesos = (
+            (("Alt+Left",), "Alt + Izquierda", "Ir a la copia anterior", lambda: self._mover(-1)),
+            (("Alt+Right",), "Alt + Derecha", "Ir a la copia siguiente", lambda: self._mover(1)),
+            (("Return", "Enter"), "Enter", "Conservar esta copia y avanzar", self._elegir_y_avanzar),
+        )
+        self._atajos = []
+        for teclas, rotulo, accion, ejecutar in accesos:
+            menu.addAction(f"{accion}\t{rotulo}", ejecutar)
+            for tecla in teclas:
+                atajo = QShortcut(QKeySequence(tecla), self)
+                atajo.setAutoRepeat(False)
+                atajo.activated.connect(ejecutar)
+                self._atajos.append(atajo)
+        self.atajos.setMenu(menu)
 
     def _cargar(self, fila):
         correccion, self._vistas = self._casos[self._caso]
@@ -288,7 +306,13 @@ class RevisionCopiasDialog(QDialog):
             self.lista.setCurrentRow(fila)
         elif 0 <= self._caso + paso < len(self._casos):
             self._caso += paso
-            self._cargar(0 if paso > 0 else -1)
+            self._cargar_preferida(0 if paso > 0 else -1)
+
+    def _cargar_preferida(self, fila):
+        elegida = self._decisiones.get(self._caso)
+        _, vistas = self._casos[self._caso]
+        preferida = next((i for i, (copia, _, _) in enumerate(vistas) if copia.clave == elegida), fila)
+        self._cargar(preferida)
 
     def _mostrar_actual(self, fila):
         if not 0 <= fila < self.lista.count():
@@ -335,7 +359,11 @@ class RevisionCopiasDialog(QDialog):
             return
         copia = self._vistas[fila][0]
         fecha = copia.cuando.strftime("%d/%m/%Y %H:%M") if copia.cuando else "Sin fecha"
-        estado = " (se conserva)" if copia.clave == self._decisiones.get(self._caso) else ""
+        elegida = self._decisiones.get(self._caso)
+        numero = next((i for i, (c, _, _) in enumerate(self._vistas, start=1) if c.clave == elegida), None)
+        estado = f" (se conserva la copia {numero})" if numero is not None else ""
+        if self._caso in self._decisiones and elegida is None:
+            estado = " (omitida)"
         self.datos_copia.setText(
             f"{fila + 1} de {self.lista.count()}{estado}\n{copia.matricula} - {fecha}"
         )
@@ -379,11 +407,17 @@ class RevisionCopiasDialog(QDialog):
             self._decisiones[self._caso] = item.data(Qt.ItemDataRole.UserRole)
             self._actualizar()
 
+    def _elegir_y_avanzar(self):
+        item = self.lista.currentItem()
+        if item is not None:
+            self._elegir(item)
+            self._mover(1)
+
     def _omitir(self):
         self._decisiones[self._caso] = None
         if self._caso + 1 < len(self._casos):
             self._caso += 1
-            self._cargar(0)
+            self._cargar_preferida(0)
         else:
             self._actualizar()
 
@@ -398,15 +432,23 @@ class RevisionCopiasDialog(QDialog):
         if not self.aplicar.isEnabled():
             return
         selecciones = {}
-        for indice, (correccion, vistas) in enumerate(self._casos):
-            conservar = self._decisiones[indice]
+        for indice, conservar in self._decisiones.items():
+            correccion, vistas = self._casos[indice]
             selecciones[id(correccion)] = SeleccionCopias(
                 conservar, frozenset(copia.clave for copia, _, _ in vistas if copia.clave != conservar)
             ) if conservar is not None else None
         self._pendiente = False
         self.setWindowTitle("Aplicando correcciones…")
         self._actualizar()
+        self.mostrar_avance(0, sum(seleccion is not None for seleccion in selecciones.values()))
         self.respuesta.emit(selecciones)
+
+    def mostrar_avance(self, hechas, total):
+        if not self._pendiente:
+            self.progreso.setAccessibleName("Progreso de la corrección")
+            self.progreso.setToolTip(f"{hechas} de {total} bitácoras procesadas")
+            self.progreso.setRange(0, max(1, total))
+            self.progreso.setValue(hechas)
 
     def reject(self):
         self._pendiente = False
@@ -425,13 +467,18 @@ class RevisionCopiasDialog(QDialog):
             item.setCheckState(Qt.CheckState.Checked if item.data(Qt.ItemDataRole.UserRole) == elegida
                                else Qt.CheckState.Unchecked)
         fila = self.lista.currentRow()
-        completa = len(self._decisiones) == len(self._casos)
+        revisadas = len(self._decisiones)
+        completa = revisadas == len(self._casos)
+        hay_seleccion = any(self._decisiones.values())
+        if self._pendiente:
+            self.progreso.setValue(revisadas)
+            self.progreso.setToolTip(f"{revisadas} de {len(self._casos)} bitácoras revisadas")
         self.anterior.setEnabled(self._pendiente and (fila > 0 or self._caso > 0))
         self.siguiente.setEnabled(
             self._pendiente and (fila + 1 < self.lista.count() or self._caso + 1 < len(self._casos))
         )
-        self.aplicar.setEnabled(self._pendiente and completa)
-        self.aplicar.setText("Terminar revisión" if completa and not any(self._decisiones.values())
+        self.aplicar.setEnabled(self._pendiente and (hay_seleccion or completa))
+        self.aplicar.setText("Terminar revisión" if completa and not hay_seleccion
                              else "Eliminar sobrantes")
         self.predeterminadas.setEnabled(self._pendiente and not completa)
         self.omitir.setEnabled(self._pendiente)

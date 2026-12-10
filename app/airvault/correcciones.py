@@ -316,6 +316,7 @@ class Resultado:
     correccion: Correccion
     hecho: bool = False
     detalle: str = ""
+    aplazada: bool = False
 
     @property
     def log_number(self) -> str:
@@ -937,10 +938,14 @@ class CorrectorLogPageAudit:
             if clave not in vistas_por_caso:
                 omitidas[clave] = resultado
             elif elecciones.get(clave) is None:
-                omitidas[clave] = Resultado(resultado.correccion, detalle="Omitida en la revisión de copias.")
+                omitidas[clave] = Resultado(resultado.correccion, aplazada=True)
             else:
                 copias = tuple(copia for copia, _ in vistas_por_caso[clave])
                 revisadas[clave] = (copias, elecciones[clave])
+        if any(id(correccion) not in elecciones for correccion, _ in casos):
+            for correccion in pendientes:
+                if correccion.accion == ACCION_REINDEXAR:
+                    omitidas[id(correccion)] = Resultado(correccion, aplazada=True)
         return revisadas, omitidas
 
     def _aplicar_pendientes(
