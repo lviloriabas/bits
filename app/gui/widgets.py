@@ -1178,7 +1178,7 @@ def _paleta_data_table(table: QAbstractItemView) -> None:
     viewport.setAutoFillBackground(True)
 
 
-def style_data_table(table: QAbstractItemView) -> None:
+def style_data_table(table: QAbstractItemView, *, delegado: FlatSelectionDelegate | None = None) -> None:
     """Deja la tabla en las superficies de la aplicación.
 
     La hoja de estilo por sí sola no basta: el estilo nativo de Windows pinta
@@ -1193,7 +1193,7 @@ def style_data_table(table: QAbstractItemView) -> None:
     """
     table.setAlternatingRowColors(True)
     al_cambiar_tema(table, lambda: _paleta_data_table(table))
-    table.setItemDelegate(FlatSelectionDelegate(table))
+    table.setItemDelegate(delegado if delegado is not None else FlatSelectionDelegate(table))
     enable_row_hover(table)
     round_corners(table)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from threading import Barrier, Event, Lock, get_ident
 
@@ -14,7 +15,7 @@ from app.airvault import correcciones, web_reports
 from app.airvault.config import AirVaultConfig
 from app.airvault.correcciones import (
     ACCION_BORRAR, ACCION_REINDEXAR, ControlNoEncontrado, Correccion,
-    CorrectorLogPageAudit, Resultado,
+    CorrectorLogPageAudit, Resultado, SeleccionCopias,
 )
 from app.airvault.mapping import ResolutorFlota
 from app.airvault.web_reports import (
@@ -241,9 +242,9 @@ def test_el_reparto_mixto_no_adelanta_una_correccion_de_la_misma_bitacora(monkey
     assert all(r.hecho for r in _aplicar(corrector, plan))
 
 
-@pytest.mark.parametrize("fallo_borrado", [False, True])
+@pytest.mark.parametrize(("fallo_borrado", "visor"), [(False, False), (True, False), (False, True)])
 def test_el_flujo_mixto_aisla_documentos_fallos_y_cierra_sus_pestanas(
-    monkeypatch, tmp_path, fallo_borrado,
+    monkeypatch, tmp_path, fallo_borrado, visor,
 ):
     plan = [_caso(0), _caso(1), replace(
         _caso(2), accion=ACCION_REINDEXAR,
@@ -253,9 +254,13 @@ def test_el_flujo_mixto_aisla_documentos_fallos_y_cierra_sus_pestanas(
     barrera = Barrier(2, timeout=3)
     candado = Lock()
     paginas = {}
+    aperturas = []
     hilo_principal = get_ident()
 
     class Navegador:
+        def abrir(self, *_args, **_kwargs):
+            return {}
+
         def abrir_pestana(self, url, version):
             return por_url[url].log_number
 
@@ -273,8 +278,12 @@ def test_el_flujo_mixto_aisla_documentos_fallos_y_cierra_sus_pestanas(
                 "cuando": f"2025-01-0{n + 1}", "imagenes": "1", "tipo": "LOG PAGE",
             } for n in range(cantidad)]
             with candado:
-                assert target_id not in paginas
+                anterior = paginas.get(target_id)
+                assert anterior is None or anterior.cerrada
+                if anterior is not None:
+                    self.filas = anterior.filas
                 paginas[target_id] = self
+                aperturas.append(self)
 
         def esperar(self, *_args):
             return True
@@ -312,15 +321,28 @@ def test_el_flujo_mixto_aisla_documentos_fallos_y_cierra_sus_pestanas(
 
     monkeypatch.setattr(correcciones, "_Pagina", Pagina)
     monkeypatch.setattr(correcciones, "_paralelismo_correcciones", lambda _n: 2)
+    monkeypatch.setattr(correcciones, "_NavegadorDeCorrecciones", lambda _perfil: nullcontext(Navegador()))
+    monkeypatch.setattr(correcciones, "esperar_acceso", lambda *_: None)
     corrector = CorrectorLogPageAudit(AirVaultConfig(), ResolutorFlota())
     corrector.auditoria = tmp_path / "auditoria.jsonl"
-    resultados = corrector._aplicar_pendientes(
-        Navegador(), {}, plan, lambda _: None, lambda: False, False, lambda *_: None,
-    )
+
+    def revisar(casos):
+        assert [c for c, _ in casos] == plan[:2]
+        assert all(p.cerrada and not p.confirmada for p in aperturas)
+        return {
+            id(c): SeleccionCopias(vistas[0][0].clave, frozenset({vistas[1][0].clave}))
+            for c, vistas in casos
+        }
+
+    if visor:
+        monkeypatch.setattr(corrector, "_imagen_previa", lambda _pagina, _copia: b"png")
+        corrector.revisar_lote = revisar
+    resultados = corrector.aplicar(plan, ensayo=False)
     assert [r.hecho for r in resultados] == [not fallo_borrado, True, True]
     assert [r.correccion for r in resultados] == plan
     assert [paginas[c.log_number].confirmada for c in plan] == [not fallo_borrado, True, True]
-    assert all(p.cerrada and p.hilo != hilo_principal for p in paginas.values())
+    assert len(aperturas) == (5 if visor else 3)
+    assert all(p.cerrada and p.hilo != hilo_principal for p in aperturas)
     assert len({p.hilo for p in paginas.values()}) == 2
     assert len(paginas[plan[0].log_number].filas) == (2 if fallo_borrado else 1)
     assert len(paginas[plan[1].log_number].filas) == 1
@@ -542,14 +564,14 @@ def test_cancelar_despierta_al_worker_que_espera_confirmacion(app):
             revision.result(timeout=3)
 
 
-@pytest.mark.parametrize("modo", ["completo", "parcial", "cancelado"])
+@pytest.mark.parametrize("modo", ["completo", "parcial", "cancelado", "solo reindexar"])
 def test_el_lote_revisa_todas_las_copias_antes_de_escribir(monkeypatch, modo):
     from datetime import datetime
     from app.airvault.correcciones import Copia, SeleccionCopias
 
     primero, segundo = _caso(0), _caso(1)
     mover = replace(_caso(2), accion=ACCION_REINDEXAR)
-    plan = [primero, segundo, mover]
+    plan = [mover] if modo == "solo reindexar" else [primero, segundo, mover]
     copias = tuple(Copia(str(i), str(i), str(i), datetime(2026, 1, i + 1), "HP-9913CMP", 1, "LOG PAGE")
                    for i in range(2))
     escritura = []
@@ -578,6 +600,7 @@ def test_el_lote_revisa_todas_las_copias_antes_de_escribir(monkeypatch, modo):
     eleccion = SeleccionCopias("1", frozenset({"0"}))
 
     def revisar(casos):
+        assert modo != "solo reindexar"
         assert [c for c, _ in casos] == [primero, segundo]
         assert escritura == []
         if modo == "cancelado":
@@ -595,6 +618,10 @@ def test_el_lote_revisa_todas_las_copias_antes_de_escribir(monkeypatch, modo):
         with pytest.raises(ConsultaCancelada):
             corrector.aplicar(plan, cancelar=cancelado.is_set, ensayo=False)
         assert escritura == []
+    elif modo == "solo reindexar":
+        resultados = corrector.aplicar(plan, ensayo=False)
+        assert escritura == [(mover, None)]
+        assert resultados[0].hecho
     else:
         resultados = corrector.aplicar(plan, cancelar=cancelado.is_set, ensayo=False)
         esperadas = {(primero, (copias, eleccion))}

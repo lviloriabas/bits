@@ -14,9 +14,10 @@ from urllib.parse import parse_qs, urlsplit
 from loguru import logger
 
 from PySide6.QtCore import (
-    QDate, QEvent, QItemSelectionModel, QSignalBlocker, Qt, QThread, QTimer, Signal,
+    QDate, QEvent, QItemSelectionModel, QPointF, QRectF, QSignalBlocker, Qt,
+    QThread, QTimer, Signal,
 )
-from PySide6.QtGui import QColor, QTextCharFormat
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QStyle,
     QStyleOptionFrame,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -75,9 +77,14 @@ from app.gui.theme import gestor_tema
 from app.gui.tokens import (
     CONTROL_HEIGHT,
     CONTROL_HEIGHT_COMPACT,
+    RADIUS_CONTROL,
     SPACE_L,
     SPACE_S,
+    accent_color,
+    blend,
+    checked_row_color,
     link_text_color,
+    on_accent_text,
     paleta,
 )
 from app.gui.web_reports_tiempos import (
@@ -128,6 +135,7 @@ ADVERTENCIA_CORRECCION = "El borrado es irreversible en BITS."
 # Las dos columnas que llevan a Web Search, y lo que abre cada una: la
 # página, sus copias; el rango, el libro entero al que pertenece.
 COLUMNA_SELECCION = 0
+LADO_CASILLA = 16
 COLUMNA_TIPO = 1
 COLUMNA_BITACORA = 4
 COLUMNA_RANGO_LIBRO = 6
@@ -384,7 +392,7 @@ class CorreccionWorker(_TrabajoEnEdge):
         # haya leído el plan y lo haya autorizado. Cada caso se sigue
         # comprobando contra la pantalla antes de escribir nada.
         corrector = CorrectorLogPageAudit(self._config)
-        if self.mostrar_previas:
+        if self.mostrar_previas and any(correccion.accion == ACCION_BORRAR for correccion in self._plan):
             corrector.revisar_lote = self._revisar_lote
         corrector.cache_previa = self.cache_previa
         return corrector.aplicar(
@@ -431,7 +439,82 @@ class _TablaWebReports(QTableWidget):
         return super().selectionCommand(indice, evento)
 
 
-class _CasillaDeFila(FlatSelectionDelegate):
+def _pintar_casilla(pintor, rectangulo, estado, habilitada, foco):
+    centro = QRectF(rectangulo).center()
+    lado = LADO_CASILLA
+    caja = QRectF(centro.x() - lado / 2, centro.y() - lado / 2, lado, lado)
+    radio = RADIUS_CONTROL / 2
+    c = paleta()
+    marcada = estado != Qt.CheckState.Unchecked
+    if estado == Qt.CheckState.Checked and habilitada:
+        fondo = accent_color()
+    elif marcada:
+        fondo = c.TEXT_TERTIARY
+    else:
+        fondo = c.TABLE_BASE_BG if habilitada else c.CONTROL_DISABLED
+    borde = fondo if marcada else blend(c.TEXT_TERTIARY, c.STROKE_STRONG, 0.25)
+
+    pintor.save()
+    pintor.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if foco:
+        pintor.setPen(Qt.PenStyle.NoPen)
+        pintor.setBrush(QColor(blend(accent_color(), c.TABLE_BASE_BG, 0.7)))
+        pintor.drawRoundedRect(caja.adjusted(-2, -2, 2, 2), radio + 2, radio + 2)
+    pintor.setPen(QPen(QColor(borde), 1))
+    pintor.setBrush(QColor(fondo))
+    pintor.drawRoundedRect(caja.adjusted(0.5, 0.5, -0.5, -0.5), radio, radio)
+    if marcada:
+        pluma = QPen(QColor(on_accent_text(fondo)), 1.6)
+        pluma.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pluma.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pintor.setPen(pluma)
+        pintor.setBrush(Qt.BrushStyle.NoBrush)
+        if estado == Qt.CheckState.PartiallyChecked:
+            pintor.drawLine(QPointF(centro.x() - 3, centro.y()), QPointF(centro.x() + 3, centro.y()))
+        else:
+            trazo = QPainterPath(QPointF(centro.x() - 4, centro.y()))
+            trazo.lineTo(centro.x() - 1, centro.y() + 3)
+            trazo.lineTo(centro.x() + 4, centro.y() - 3)
+            pintor.drawPath(trazo)
+    pintor.restore()
+
+
+class _CasillaCabecera(QCheckBox):
+    def paintEvent(self, evento):
+        pintor = QPainter(self)
+        _pintar_casilla(pintor, self.rect(), self.checkState(), self.isEnabled(), self.hasFocus())
+        pintor.end()
+
+    def hitButton(self, punto):
+        return self.rect().contains(punto)
+
+    def nextCheckState(self):
+        estado = Qt.CheckState.Unchecked if self.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked
+        self.setCheckState(estado)
+
+
+class _SeleccionWebReports(FlatSelectionDelegate):
+    def initStyleOption(self, opcion, indice):
+        super().initStyleOption(opcion, indice)
+        if self._fila_marcada(indice):
+            fondo = blend(checked_row_color(), paleta().TABLE_BASE_BG, 0.45)
+            opcion.backgroundBrush = QBrush(QColor(fondo))
+
+
+class _CasillaDeFila(_SeleccionWebReports):
+    def paint(self, pintor, opcion, indice):
+        celda = QStyleOptionViewItem(opcion)
+        self.initStyleOption(celda, indice)
+        indicador = QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator
+        hay_casilla = bool(celda.features & indicador)
+        tiene_foco = bool(celda.state & QStyle.StateFlag.State_HasFocus)
+        celda.features &= ~indicador
+        celda.state &= ~QStyle.StateFlag.State_HasFocus
+        celda.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, celda, pintor, celda.widget)
+        if hay_casilla:
+            habilitada = bool(celda.state & QStyle.StateFlag.State_Enabled)
+            _pintar_casilla(pintor, celda.rect, celda.checkState, habilitada, tiene_foco)
+
     def editorEvent(self, evento, modelo, opcion, indice):
         if evento.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
                              QEvent.Type.MouseButtonDblClick):
@@ -600,6 +683,7 @@ class WebReportsWindow(QDialog):
             _ensanchar_hasta_la_fecha_mas_larga(campo)
 
         self.tabla = _TablaWebReports(0, len(self.COLUMNAS))
+        self.tabla.setProperty("checkColumn", COLUMNA_SELECCION)
         self.tabla.setHorizontalHeaderLabels(list(self.COLUMNAS))
         self.tabla.horizontalHeaderItem(COLUMNA_SELECCION).setToolTip("Seleccionar filas")
         self.tabla.setSelectionBehavior(
@@ -627,7 +711,8 @@ class WebReportsWindow(QDialog):
         self.tabla.setItemDelegateForColumn(COLUMNA_SELECCION, _CasillaDeFila(self.tabla))
         self.tabla.cellClicked.connect(self._al_pulsar_fila)
         self.tabla.cellDoubleClicked.connect(self._al_pulsar_la_celda)
-        style_data_table(self.tabla)
+        style_data_table(self.tabla, delegado=_SeleccionWebReports(self.tabla))
+        self._instalar_casilla_cabecera()
         align_vertical_scrollbar_to_header(self.tabla)
         self._ajustar_columnas()
         cuerpo.addWidget(self.tabla, 1)
@@ -667,9 +752,9 @@ class WebReportsWindow(QDialog):
         )
         cuerpo.addWidget(self.resumen)
 
-        self.mostrar_previas = QCheckBox("Visor de copias")
+        self.mostrar_previas = QCheckBox("Visor de copias (solo para duplicadas)")
         self.mostrar_previas.setChecked(True)
-        self.mostrar_previas.setToolTip("Carga las imágenes para comparar y ajustar qué copias se eliminan en cada bitácora.")
+        self.mostrar_previas.setToolTip("Permite elegir qué copia conservar de cada bitácora duplicada.")
         # Mirar las páginas antes de borrarlas cuesta cargarlas, así que
         # quien trabaja sin ellas las apaga: apagadas se quedan.
         recordar(WEB_REPORTS, "revisar_imagenes", self.mostrar_previas)
@@ -1178,8 +1263,37 @@ class WebReportsWindow(QDialog):
         size_columns_once(self.tabla, stretch_last=True)
         cabecera = self.tabla.horizontalHeader()
         cabecera.setSectionResizeMode(COLUMNA_SELECCION, QHeaderView.ResizeMode.Fixed)
-        ancho = self.tabla.style().pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth)
-        self.tabla.setColumnWidth(COLUMNA_SELECCION, ancho + 2 * SPACE_S)
+        self.tabla.setColumnWidth(COLUMNA_SELECCION, LADO_CASILLA + 2 * SPACE_S)
+
+    def _instalar_casilla_cabecera(self):
+        cabecera = self.tabla.horizontalHeader()
+        self.casilla_todas = _CasillaCabecera(cabecera.viewport())
+        self.casilla_todas.setStyleSheet(
+            f"QCheckBox {{ min-height: 0; max-height: {cabecera.maximumHeight()}px; }}"
+        )
+        self.casilla_todas.setTristate(True)
+        self.casilla_todas.setAccessibleName("Seleccionar todas las filas")
+        self.casilla_todas.setToolTip("Seleccionar todas las filas")
+        self.casilla_todas.setEnabled(False)
+        self.casilla_todas.clicked.connect(self._al_marcar_todas)
+        cabecera.sectionResized.connect(self._ubicar_casilla_cabecera)
+        cabecera.geometriesChanged.connect(self._ubicar_casilla_cabecera)
+        self.tabla.horizontalScrollBar().valueChanged.connect(self._ubicar_casilla_cabecera)
+        self._ubicar_casilla_cabecera()
+
+    def _ubicar_casilla_cabecera(self, *_):
+        cabecera = self.tabla.horizontalHeader()
+        alto = cabecera.viewport().height()
+        self.casilla_todas.setGeometry(
+            cabecera.sectionViewportPosition(COLUMNA_SELECCION), 0,
+            cabecera.sectionSize(COLUMNA_SELECCION), alto,
+        )
+
+    def _al_marcar_todas(self, marcadas):
+        if marcadas:
+            self.tabla.selectAll()
+        else:
+            self.tabla.clearSelection()
 
     def _insertar_filas(self, filas) -> None:
         for fila, excepcion in filas:
@@ -1383,11 +1497,22 @@ class WebReportsWindow(QDialog):
         self._actualizar_botones_correccion()
 
     def _actualizar_botones_correccion(self) -> None:
+        indices = self.tabla.selectionModel().selectedRows(COLUMNA_SELECCION)
+        cantidad = len(indices)
+        total = self.tabla.rowCount()
+        estado = Qt.CheckState.Unchecked
+        if cantidad:
+            estado = Qt.CheckState.Checked if cantidad == total else Qt.CheckState.PartiallyChecked
+        self.casilla_todas.setEnabled(total > 0 and self._filas_pendientes is None)
+        self.casilla_todas.setCheckState(estado)
+        self.casilla_todas.setToolTip(
+            "Desmarcar todas las filas" if estado == Qt.CheckState.Checked else "Seleccionar todas las filas"
+        )
         disponible = self._libre and self._filas_pendientes is None and bool(self._aplicables_ids)
         self.boton_corregir_todas.setEnabled(disponible)
         self.boton_corregir.setEnabled(disponible and any(
             id(indice.data(Qt.ItemDataRole.UserRole)) in self._aplicables_ids
-            for indice in self.tabla.selectionModel().selectedRows(COLUMNA_SELECCION)
+            for indice in indices
         ))
 
     def _al_marcar_fila(self, item) -> None:

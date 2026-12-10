@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from time import monotonic
+
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
@@ -16,7 +18,7 @@ from app.airvault.correcciones import (
     Resultado,
 )
 from app.airvault.web_reports import TIPO_MAL_INDEXADA, parsear_filas
-from app.gui.tokens import accent_color
+from app.gui.tokens import blend, checked_row_color, paleta
 from app.gui.web_reports_window import (
     ADVERTENCIA_CORRECCION, COLUMNA_BITACORA, COLUMNA_SELECCION, WebReportsWindow,
 )
@@ -80,16 +82,10 @@ def test_las_casillas_acumulan_filas_y_conservan_su_bitacora_al_ordenar(app, tmp
     ventana.show()
     app.processEvents()
     tabla = ventana.tabla
-    assert ventana.mostrar_previas.text() == "Visor de copias"
+    assert ventana.mostrar_previas.text() == "Visor de copias (solo para duplicadas)"
 
     def marcar(fila):
-        indice = tabla.model().index(fila, COLUMNA_SELECCION)
-        opcion = QStyleOptionViewItem()
-        opcion.initFrom(tabla)
-        opcion.widget = tabla
-        opcion.rect = tabla.visualRect(indice)
-        tabla.itemDelegateForIndex(indice).initStyleOption(opcion, indice)
-        casilla = tabla.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opcion, tabla)
+        casilla = tabla.visualItemRect(tabla.item(fila, COLUMNA_SELECCION))
         QTest.mouseClick(tabla.viewport(), Qt.MouseButton.LeftButton, pos=casilla.center())
 
     try:
@@ -122,7 +118,38 @@ def test_la_columna_de_casillas_comparte_el_fondo_de_la_fila_seleccionada(app, t
             tabla.itemDelegateForIndex(indice).initStyleOption(opcion, indice)
 
             assert not (opcion.state & QStyle.StateFlag.State_Selected)
-            assert opcion.backgroundBrush.color() == QColor(accent_color())
+            assert opcion.backgroundBrush.color() == QColor(blend(checked_row_color(), paleta().TABLE_BASE_BG, 0.45))
+    finally:
+        ventana.close()
+
+
+def test_la_casilla_de_cabecera_refleja_y_cambia_la_seleccion_de_ambos_tipos(app, tmp_path):
+    ventana = WebReportsWindow(tmp_path)
+    ventana._al_recibir(_excepciones(
+        ("HP-9913CMP", "DUPLICATED 2008159(2x)"),
+        ("HP-1523CMP", "2284906 MIS-INDEX to ACN [HP-9813CMP]"),
+    ))
+    ventana.show()
+    app.processEvents()
+    casilla = ventana.casilla_todas
+    tabla = ventana.tabla
+    try:
+        assert casilla.checkState() == Qt.CheckState.Unchecked
+        cabecera = tabla.horizontalHeader()
+        assert casilla.geometry().center().x() == tabla.visualItemRect(tabla.item(0, COLUMNA_SELECCION)).center().x()
+        assert casilla.height() == cabecera.viewport().height()
+        tabla.selectRow(0)
+        assert casilla.checkState() == Qt.CheckState.PartiallyChecked
+
+        QTest.mouseClick(casilla, Qt.MouseButton.LeftButton, pos=casilla.rect().center())
+        assert casilla.checkState() == Qt.CheckState.Checked
+        assert {c.accion for c in ventana.plan_seleccionado()} == {ACCION_BORRAR, ACCION_REINDEXAR}
+        tabla.sortItems(COLUMNA_BITACORA, Qt.SortOrder.AscendingOrder)
+        assert casilla.checkState() == Qt.CheckState.Checked
+
+        QTest.mouseClick(casilla, Qt.MouseButton.LeftButton, pos=casilla.rect().center())
+        assert casilla.checkState() == Qt.CheckState.Unchecked
+        assert not ventana.boton_corregir.isEnabled()
     finally:
         ventana.close()
 
@@ -137,7 +164,9 @@ def test_la_tabla_larga_devuelve_el_control_antes_de_terminar(app, tmp_path, mon
     assert not ventana.boton_corregir_todas.isEnabled()
     observaciones = []
     QTimer.singleShot(0, lambda: observaciones.append(ventana.tabla.item(1, COLUMNA_BITACORA)))
-    QTest.qWait(30)
+    limite = monotonic() + 2
+    while not ventana.boton_corregir_todas.isEnabled() and monotonic() < limite:
+        QTest.qWait(20)
     assert observaciones == [None]
     assert ventana.boton_corregir_todas.isEnabled()
     assert ventana.tabla.item(1, COLUMNA_BITACORA) is not None
