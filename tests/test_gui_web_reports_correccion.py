@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox, QStyle, QStyleOptionViewItem
 
@@ -15,6 +16,7 @@ from app.airvault.correcciones import (
     Resultado,
 )
 from app.airvault.web_reports import TIPO_MAL_INDEXADA, parsear_filas
+from app.gui.tokens import accent_color
 from app.gui.web_reports_window import (
     ADVERTENCIA_CORRECCION, COLUMNA_BITACORA, COLUMNA_SELECCION, WebReportsWindow,
 )
@@ -101,6 +103,26 @@ def test_las_casillas_acumulan_filas_y_conservan_su_bitacora_al_ordenar(app, tmp
         assert tabla.item(1, tabla.columnCount() - 1).text().startswith("3 copias")
         marcar(1)
         assert not ventana.boton_corregir.isEnabled()
+    finally:
+        ventana.close()
+
+
+def test_la_columna_de_casillas_comparte_el_fondo_de_la_fila_seleccionada(app, tmp_path):
+    ventana = WebReportsWindow(tmp_path)
+    try:
+        ventana._al_recibir(_excepciones(("HP-9913CMP", "DUPLICATED 2008159(3x)")))
+        tabla = ventana.tabla
+        tabla.selectRow(0)
+
+        for columna in (COLUMNA_SELECCION, COLUMNA_BITACORA):
+            indice = tabla.model().index(0, columna)
+            opcion = QStyleOptionViewItem()
+            opcion.initFrom(tabla)
+            opcion.state |= QStyle.StateFlag.State_Selected
+            tabla.itemDelegateForIndex(indice).initStyleOption(opcion, indice)
+
+            assert not (opcion.state & QStyle.StateFlag.State_Selected)
+            assert opcion.backgroundBrush.color() == QColor(accent_color())
     finally:
         ventana.close()
 

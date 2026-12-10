@@ -34,7 +34,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QStyle,
-    QStyledItemDelegate,
     QStyleOptionFrame,
     QTableWidget,
     QTableWidgetItem,
@@ -88,6 +87,7 @@ from app.gui.web_reports_tiempos import (
     Estimacion,
 )
 from app.gui.widgets import (
+    FlatSelectionDelegate,
     al_cambiar_tema,
     align_vertical_scrollbar_to_header,
     configure_combo_box,
@@ -431,7 +431,7 @@ class _TablaWebReports(QTableWidget):
         return super().selectionCommand(indice, evento)
 
 
-class _CasillaDeFila(QStyledItemDelegate):
+class _CasillaDeFila(FlatSelectionDelegate):
     def editorEvent(self, evento, modelo, opcion, indice):
         if evento.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
                              QEvent.Type.MouseButtonDblClick):
