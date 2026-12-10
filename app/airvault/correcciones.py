@@ -810,6 +810,7 @@ class CorrectorLogPageAudit:
         self.config = config
         self.revisar = None
         self.revision_activa = None
+        self.revisar_lote = None
         self.cache_previa: dict[tuple, bytes] = {}
         self._candado_previa = Lock()
         self.auditoria = app_root() / "output" / "airvault" / "correcciones_auditoria.jsonl"
@@ -877,15 +878,70 @@ class CorrectorLogPageAudit:
             )
             esperar_acceso(lambda: navegador.cookies(version), self.config)
             avanzar(0, len(pendientes))
+            ejecutar = None
+            omitidas = {}
+            if not ensayo and self.revisar_lote is not None:
+                revisadas, omitidas = self._preparar_lote(
+                    navegador, version, pendientes, notificar, esta_cancelado,
+                )
+
+                def ejecutar(correccion, cancelar_caso):
+                    return self._un_caso(
+                        navegador, version, correccion, cancelar_caso, False,
+                        revision=revisadas.get(id(correccion)),
+                    )
+
             notificar(
                 "Revisando bitácoras en AirVault" if ensayo
                 else "Corrigiendo bitácoras en AirVault"
             )
-            resultados.extend(self._aplicar_pendientes(
-                navegador, version, pendientes, notificar,
-                esta_cancelado, ensayo, avanzar,
+            aplicadas = iter(self._aplicar_pendientes(
+                navegador, version, [c for c in pendientes if id(c) not in omitidas], notificar,
+                esta_cancelado, ensayo, avanzar, ejecutar=ejecutar,
             ))
+            resultados.extend(
+                omitidas[id(c)] if id(c) in omitidas else next(aplicadas)
+                for c in pendientes
+            )
         return resultados
+
+    def _preparar_lote(self, navegador, version, pendientes, notificar, cancelar):
+        """Guarda las identidades mostradas antes de autorizar cualquier escritura."""
+        duplicadas = [c for c in pendientes if c.accion == ACCION_BORRAR]
+        if not duplicadas:
+            return {}, {}
+
+        vistas_por_caso = {}
+
+        def guardar(correccion, vistas):
+            vistas_por_caso[id(correccion)] = vistas
+
+        def preparar(correccion, cancelar_caso):
+            return self._un_caso(
+                navegador, version, correccion, cancelar_caso, False, preparar=guardar,
+            )
+
+        notificar("Cargando copias para revisar…")
+        resultados = self._aplicar_pendientes(
+            navegador, version, duplicadas, lambda _texto: None,
+            cancelar, False, lambda _hechas, _total: None, ejecutar=preparar,
+        )
+        casos = [(c, vistas_por_caso[id(c)]) for c in duplicadas if id(c) in vistas_por_caso]
+        elecciones = self.revisar_lote(casos) if casos else {}
+        if cancelar():
+            raise ConsultaCancelada()
+        revisadas = {}
+        omitidas = {}
+        for resultado in resultados:
+            clave = id(resultado.correccion)
+            if clave not in vistas_por_caso:
+                omitidas[clave] = resultado
+            elif elecciones.get(clave) is None:
+                omitidas[clave] = Resultado(resultado.correccion, detalle="Omitida en la revisión de copias.")
+            else:
+                copias = tuple(copia for copia, _ in vistas_por_caso[clave])
+                revisadas[clave] = (copias, elecciones[clave])
+        return revisadas, omitidas
 
     def _aplicar_pendientes(
         self,
@@ -896,6 +952,8 @@ class CorrectorLogPageAudit:
         esta_cancelado: Callable[[], bool],
         ensayo: bool,
         avanzar: Callable[[int, int], None],
+        *,
+        ejecutar=None,
     ) -> list[Resultado]:
         """Reparte ambos tipos de caso y reduce aperturas si baja la RAM."""
         if not pendientes:
@@ -911,6 +969,8 @@ class CorrectorLogPageAudit:
         def atender(correccion: Correccion) -> Resultado:
             if cancelado():
                 raise ConsultaCancelada()
+            if ejecutar is not None:
+                return ejecutar(correccion, cancelado)
             return self._un_caso(
                 navegador, version, correccion, cancelado, ensayo,
             )
@@ -978,6 +1038,9 @@ class CorrectorLogPageAudit:
         correccion: Correccion,
         cancelar: Callable[[], bool],
         ensayo: bool,
+        *,
+        preparar=None,
+        revision=None,
     ) -> Resultado:
         """Un caso entero, con su pestana propia y sin dejarla abierta."""
         pagina: _Pagina | None = None
@@ -996,7 +1059,9 @@ class CorrectorLogPageAudit:
                     ),
                 )
             if correccion.accion == ACCION_BORRAR:
-                return self._borrar(pagina, correccion, copias, ensayo)
+                return self._borrar(
+                    pagina, correccion, copias, ensayo, preparar=preparar, revision=revision,
+                )
             return self._reindexar(pagina, correccion, copias, ensayo)
         except ConsultaCancelada:
             raise
@@ -1048,8 +1113,21 @@ class CorrectorLogPageAudit:
         correccion: Correccion,
         copias: Sequence[Copia],
         ensayo: bool,
+        *,
+        preparar=None,
+        revision=None,
     ) -> Resultado:
-        """Deja una sola copia: la mas antigua."""
+        """Conserva la copia elegida o, por defecto, la más antigua."""
+        if revision is not None:
+            anteriores, _seleccion = revision
+            por_clave = {c.clave: c for c in anteriores}
+            if len(copias) != len(anteriores) or any(
+                c.clave not in por_clave or not self._misma_copia(c, por_clave[c.clave])
+                for c in copias
+            ) or {c.clave for c in copias} != por_clave.keys():
+                raise ControlNoEncontrado(
+                    "Las copias cambiaron desde la revisión. Vuelva a consultar el reporte."
+                )
         esperadas = correccion.sobran + 1
         if len(copias) != esperadas:
             if len(copias) == 1 and esperadas >= 2:
@@ -1104,9 +1182,16 @@ class CorrectorLogPageAudit:
             return Resultado(correccion, detalle=(
                 'Web Search repite el mismo documento. Vuelva a cargar la búsqueda.'
             ))
-        if self.revisar is not None and (self.revision_activa is None or self.revision_activa()):
+        if preparar is not None:
+            preparar(correccion, [(c, self._imagen_previa(pagina, c)) for c in (se_queda, *sobran)])
+            return Resultado(correccion)
+        revisar = self.revisar is not None and (self.revision_activa is None or self.revision_activa())
+        if revision is not None:
+            seleccion = revision[1]
+        elif revisar:
             vistas = [(c, self._imagen_previa(pagina, c)) for c in copias]
             seleccion = self.revisar(correccion, vistas, {c.clave for c in sobran})
+        if revision is not None or revisar:
             por_clave = {c.clave: c for c in copias}
             if isinstance(seleccion, SeleccionCopias):
                 conservada = por_clave.get(seleccion.conservar)

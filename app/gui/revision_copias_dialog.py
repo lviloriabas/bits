@@ -1,6 +1,6 @@
 """Comparación de imágenes antes de eliminar copias de Web Reports."""
 
-from PySide6.QtCore import QEvent, QRect, QSize, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, QSize, QSignalBlocker, Qt, QThreadPool, Signal
 from PySide6.QtGui import QIcon, QImage, QKeySequence, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from app.airvault.correcciones import SeleccionCopias, por_antiguedad
+from app.airvault.correcciones import SeleccionCopias
 from app.gui.responsive import fit_to_screen
 from app.gui.theme import gestor_tema
 from app.gui.tokens import SPACE_M, SPACE_S, on_accent_text, paleta
@@ -20,7 +20,7 @@ from app.gui.widgets import (
 
 
 def preparar_vistas(vistas):
-    """Decodifica las páginas y prepara miniaturas en el hilo de corrección."""
+    """Prepara las miniaturas y conserva las páginas comprimidas."""
     preparadas = []
     for copia, datos in vistas:
         imagen = QImage.fromData(datos, "PNG")
@@ -28,7 +28,7 @@ def preparar_vistas(vistas):
             QSize(360, 440), Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         ) if not imagen.isNull() else QImage()
-        preparadas.append((copia, imagen, miniatura))
+        preparadas.append((copia, datos, miniatura))
     return preparadas
 
 
@@ -90,8 +90,6 @@ class _MiniaturaCopiaDelegate(QStyledItemDelegate):
                          | QStyle.StateFlag.State_NoChange)
         marca.state |= (QStyle.StateFlag.State_On if opt.checkState == Qt.CheckState.Checked
                         else QStyle.StateFlag.State_Off)
-        if not index.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-            marca.state &= ~QStyle.StateFlag.State_Enabled
         painter.save()
         estilo.drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck,
                              marca, painter, opt.widget)
@@ -106,47 +104,28 @@ class _MiniaturaCopiaDelegate(QStyledItemDelegate):
                                                    texto.width()))
         painter.restore()
 
-    def editorEvent(self, event, model, option, index):
-        if not (index.flags() & Qt.ItemFlag.ItemIsUserCheckable
-                and index.flags() & Qt.ItemFlag.ItemIsEnabled):
-            return False
-        if event.type() == QEvent.Type.KeyPress:
-            return super().editorEvent(event, model, option, index)
-        if event.type() not in (QEvent.Type.MouseButtonPress,
-                               QEvent.Type.MouseButtonRelease,
-                               QEvent.Type.MouseButtonDblClick):
-            return False
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        if event.button() != Qt.MouseButton.LeftButton or not self._rectangulos(opt)[1].contains(event.position().toPoint()):
-            return False
-        if event.type() == QEvent.Type.MouseButtonRelease:
-            estado = (Qt.CheckState.Unchecked if opt.checkState == Qt.CheckState.Checked
-                      else Qt.CheckState.Checked)
-            return model.setData(index, estado, Qt.ItemDataRole.CheckStateRole)
-        return True
-
-
 class RevisionCopiasDialog(QDialog):
     respuesta = Signal(object)
     cancelar = Signal()
+    _imagen_cargada = Signal(object, QImage)
 
-    def __init__(self, correccion, vistas, elegidas):
+    def __init__(self, casos):
         # Una ventana independiente se minimiza a la barra de tareas de Windows.
         super().__init__(None, Qt.WindowType.Window)
         self._densidad = fit_to_screen(self, 1100, 850)
-        self._predeterminadas = set()
-        self._pendiente = False
-        self.continuar_con_predeterminadas = False
-        self._imagenes = []
-        self._copias = []
+        self._casos = casos
+        self._caso = 0
+        self._decisiones = {}
+        self._pendiente = True
+        self._imagen_pedida = None
+        self._cargando_imagen = False
+        self._imagen_cargada.connect(self._mostrar_imagen, Qt.ConnectionType.QueuedConnection)
+        self._validas = [len(vistas) > 1 and all(not miniatura.isNull() for _, _, miniatura in vistas)
+                         for _, vistas in casos]
         self._zoom = 1.0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*([self._densidad.window_margin] * 4))
         layout.setSpacing(SPACE_S)
-        self.ayuda = QLabel()
-        self.ayuda.setWordWrap(True)
-        layout.addWidget(self.ayuda)
         contenido = QHBoxLayout()
         contenido.setSpacing(SPACE_S)
         self.lista = QListWidget()
@@ -170,12 +149,9 @@ class RevisionCopiasDialog(QDialog):
         self.siguiente.clicked.connect(lambda: self._mover(1))
         self.datos_copia = QLabel()
         self.datos_copia.setWordWrap(True)
-        self.conservar_copia = QPushButton("Conservar esta copia")
-        self.conservar_copia.setToolTip("Marca las demás copias para eliminar y conserva esta.")
-        self.conservar_copia.clicked.connect(self._conservar_actual)
         navegacion.addWidget(self.anterior)
         navegacion.addWidget(self.datos_copia, 1)
-        navegacion.addWidget(self.conservar_copia)
+        navegacion.addWidget(QLabel("Enter para avanzar"))
         navegacion.addWidget(self.siguiente)
         detalle.addLayout(navegacion)
         self.visor = ZoomableScrollArea()
@@ -215,83 +191,56 @@ class RevisionCopiasDialog(QDialog):
         botones.setSpacing(SPACE_S)
         self.predeterminadas = QPushButton("Predeterminada para todas")
         self.predeterminadas.setToolTip(
-            "Continúa esta bitácora y las restantes sin pedir más revisiones. "
-            "Conserva la copia más antigua y elimina las posteriores."
+            "Elige la primera copia de cada bitácora pendiente."
         )
         self.predeterminadas.clicked.connect(self.usar_predeterminadas)
         botones.addWidget(self.predeterminadas)
         botones.addStretch()
         self.omitir = QPushButton("Omitir bitácora")
-        self.omitir.clicked.connect(lambda: self._responder(None))
+        self.omitir.clicked.connect(self._omitir)
         self.boton_cancelar = QPushButton("Cancelar")
         self.boton_cancelar.clicked.connect(self.reject)
-        self.aplicar = QPushButton("Eliminar seleccionadas")
+        self.aplicar = QPushButton("Eliminar sobrantes")
         self.aplicar.setObjectName("primaryButton")
         self.aplicar.clicked.connect(self.accept)
         botones.addWidget(self.boton_cancelar)
         botones.addWidget(self.omitir)
         botones.addWidget(self.aplicar)
         for boton in (
-            self.anterior, self.siguiente, self.conservar_copia, self.predeterminadas,
+            self.anterior, self.siguiente, self.predeterminadas,
             self.boton_cancelar, self.omitir, self.aplicar,
         ):
             boton.setAutoDefault(False)
         layout.addLayout(botones)
-        self.lista.itemChanged.connect(self._actualizar)
+        self.lista.itemClicked.connect(self._elegir)
         self.lista.currentRowChanged.connect(self._mostrar_actual)
         self._atajos = []
         for tecla in ("Return", "Enter"):
-            atajo = QShortcut(QKeySequence(tecla), self.lista)
-            atajo.setContext(Qt.ShortcutContext.WidgetShortcut)
-            atajo.activated.connect(self._alternar)
+            atajo = QShortcut(QKeySequence(tecla), self)
+            atajo.setAutoRepeat(False)
+            atajo.activated.connect(lambda: self._mover(1))
             self._atajos.append(atajo)
         gestor_tema().cambiado.connect(self._tema)
         self._tema()
-        self.cargar(correccion, vistas, elegidas)
+        self._cargar(0)
 
-    def cargar(self, correccion, vistas, elegidas):
-        """Cambia de bitácora sin cerrar ni recrear el visor."""
-        self.setWindowTitle(f"Revisar copias de la bitácora {correccion.log_number}")
-        self._pendiente = True
-        self.continuar_con_predeterminadas = False
-        original, otras = por_antiguedad([copia for copia, _imagen, _miniatura in vistas])
-        if original is None and len(vistas) == 1:
-            original = vistas[0][0]
-        self._original = original.clave if original is not None else None
-        self._conservada = self._original
-        if otras:
-            imagenes = {copia.clave: (imagen, miniatura) for copia, imagen, miniatura in vistas}
-            vistas = [(copia, *imagenes[copia.clave]) for copia in (original, *otras)]
-        extras = {copia.clave for copia, _imagen, _miniatura in vistas if copia.clave != self._original}
-        self._predeterminadas = set(elegidas) & extras
-        self._imagenes = []
-        self._copias = []
-        self._validas = original is not None
-        self.ayuda.setText(
-            "Seleccione una miniatura para verla en grande. Elija la copia que desea conservar "
-            "y revise las casillas de las que se eliminarán."
+    def _cargar(self, fila):
+        correccion, self._vistas = self._casos[self._caso]
+        self.setWindowTitle(
+            f"Bitácora {correccion.log_number} ({self._caso + 1} de {len(self._casos)})"
         )
         with QSignalBlocker(self.lista):
             self.lista.clear()
-            for copia, imagen, miniatura in vistas:
-                valida = not imagen.isNull()
-                self._imagenes.append(imagen)
-                self._copias.append(copia)
-                self._validas = self._validas and valida
+            for numero, (copia, _datos, miniatura) in enumerate(self._vistas, start=1):
                 fecha = copia.cuando.strftime("%d/%m/%Y %H:%M") if copia.cuando else "Sin fecha"
-                es_original = copia.clave == self._original
-                nombre = "Original" if es_original else f"Copia {len(self._copias)}"
-                item = QListWidgetItem(QIcon(QPixmap.fromImage(miniatura)), nombre if valida else f"{nombre}: sin imagen")
+                item = QListWidgetItem(QIcon(QPixmap.fromImage(miniatura)), str(numero))
                 item.setToolTip(f"{copia.matricula}\n{fecha}")
                 item.setData(Qt.ItemDataRole.UserRole, copia.clave)
-                if es_original:
-                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(Qt.CheckState.Checked if copia.clave in self._predeterminadas else Qt.CheckState.Unchecked)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
                 self.lista.addItem(item)
         self._zoom = 1.0
         self._acomodar_miniaturas()
-        self.lista.setCurrentRow(0)
-        self._actualizar()
+        self.lista.setCurrentRow(fila if fila >= 0 else self.lista.count() - 1)
 
     def _tema(self, *_):
         colores = paleta()
@@ -332,40 +281,73 @@ class RevisionCopiasDialog(QDialog):
         self.lista.setGridSize(QSize(ancho, alto + self.fontMetrics().height() + 3 * SPACE_S))
 
     def _mover(self, paso):
+        if not self._pendiente:
+            return
         fila = self.lista.currentRow() + paso
         if 0 <= fila < self.lista.count():
             self.lista.setCurrentRow(fila)
+        elif 0 <= self._caso + paso < len(self._casos):
+            self._caso += paso
+            self._cargar(0 if paso > 0 else -1)
 
     def _mostrar_actual(self, fila):
         if not 0 <= fila < self.lista.count():
             return
-        self._rotular_copia_actual()
-        self.anterior.setEnabled(fila > 0)
-        self.siguiente.setEnabled(fila + 1 < self.lista.count())
-        self.imagen.imagen = self._imagenes[fila]
+        self.imagen.imagen = QImage()
+        self.imagen.clear()
+        self.imagen.update()
+        self._imagen_pedida = (self._caso, fila)
+        if not self._cargando_imagen:
+            self._cargar_imagen()
         self._actualizar()
-        self._pintar_imagen()
         self.visor.verticalScrollBar().setValue(0)
         self.visor.horizontalScrollBar().setValue(0)
+
+    def _cargar_imagen(self):
+        posicion = self._imagen_pedida
+        datos = self._vistas[posicion[1]][1]
+        self._cargando_imagen = True
+        informar = self._imagen_cargada.emit
+
+        def decodificar():
+            imagen = QImage.fromData(datos, "PNG")
+            try:
+                informar(posicion, imagen)
+            except RuntimeError:
+                # El visor puede haberse cerrado mientras se leía la imagen.
+                pass
+
+        QThreadPool.globalInstance().start(decodificar)
+
+    def _mostrar_imagen(self, posicion, imagen):
+        self._cargando_imagen = False
+        if posicion != self._imagen_pedida:
+            self._cargar_imagen()
+            return
+        self.imagen.imagen = imagen
+        self._pintar_imagen()
+        self._actualizar_zoom()
 
     def _rotular_copia_actual(self):
         fila = self.lista.currentRow()
         if fila < 0:
             self.datos_copia.clear()
             return
-        copia = self._copias[fila]
+        copia = self._vistas[fila][0]
         fecha = copia.cuando.strftime("%d/%m/%Y %H:%M") if copia.cuando else "Sin fecha"
-        estado = " (se conserva)" if copia.clave == self._conservada else ""
+        estado = " (se conserva)" if copia.clave == self._decisiones.get(self._caso) else ""
         self.datos_copia.setText(
-            f"Copia {fila + 1} de {self.lista.count()}{estado}\n{copia.matricula} - {fecha}"
+            f"{fila + 1} de {self.lista.count()}{estado}\n{copia.matricula} - {fecha}"
         )
 
     def _pintar_imagen(self):
         fila = self.lista.currentRow()
-        if not 0 <= fila < len(self._imagenes):
+        if not 0 <= fila < len(self._vistas):
             return
         imagen = self.imagen.imagen
         if imagen.isNull():
+            if self._cargando_imagen:
+                return
             self.imagen.setText("Imagen no disponible")
             self.imagen.adjustSize()
             return
@@ -392,48 +374,39 @@ class RevisionCopiasDialog(QDialog):
         self.zoom.btn_fit.setEnabled(hay_imagen)
         self.zoom.value_label.setText(f"{round(self._zoom * 100)}%")
 
-    def _conservar_actual(self):
-        item = self.lista.currentItem()
-        if not self.conservar_copia.isEnabled() or item is None:
-            return
-        self._conservada = item.data(Qt.ItemDataRole.UserRole)
-        with QSignalBlocker(self.lista):
-            for fila in range(self.lista.count()):
-                copia = self.lista.item(fila)
-                if copia is item:
-                    copia.setCheckState(Qt.CheckState.Unchecked)
-                    copia.setFlags(copia.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-                else:
-                    copia.setCheckState(Qt.CheckState.Checked)
-                    copia.setFlags(copia.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-        self._rotular_copia_actual()
-        self._actualizar()
+    def _elegir(self, item):
+        if self._pendiente and self._validas[self._caso]:
+            self._decisiones[self._caso] = item.data(Qt.ItemDataRole.UserRole)
+            self._actualizar()
+
+    def _omitir(self):
+        self._decisiones[self._caso] = None
+        if self._caso + 1 < len(self._casos):
+            self._caso += 1
+            self._cargar(0)
+        else:
+            self._actualizar()
 
     def usar_predeterminadas(self):
         if not self.predeterminadas.isEnabled():
             return
-        self.continuar_con_predeterminadas = True
-        self._responder(set(self._predeterminadas))
+        for indice, (_, vistas) in enumerate(self._casos):
+            self._decisiones.setdefault(indice, vistas[0][0].clave if self._validas[indice] else None)
+        self._actualizar()
 
     def accept(self):
-        if self.aplicar.isEnabled():
-            eliminadas = self.seleccionadas()
-            if self._conservada != self._original:
-                self._responder(SeleccionCopias(self._conservada, frozenset(eliminadas)))
-            else:
-                self._responder(eliminadas)
-
-    def _responder(self, seleccion):
-        if not self._pendiente:
+        if not self.aplicar.isEnabled():
             return
+        selecciones = {}
+        for indice, (correccion, vistas) in enumerate(self._casos):
+            conservar = self._decisiones[indice]
+            selecciones[id(correccion)] = SeleccionCopias(
+                conservar, frozenset(copia.clave for copia, _, _ in vistas if copia.clave != conservar)
+            ) if conservar is not None else None
         self._pendiente = False
-        self.ayuda.setText("Procesando la corrección. Puede cancelar o cerrar el visor para detenerla.")
-        with QSignalBlocker(self.lista):
-            for i in range(self.lista.count()):
-                item = self.lista.item(i)
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+        self.setWindowTitle("Aplicando correcciones…")
         self._actualizar()
-        self.respuesta.emit(seleccion)
+        self.respuesta.emit(selecciones)
 
     def reject(self):
         self._pendiente = False
@@ -445,35 +418,22 @@ class RevisionCopiasDialog(QDialog):
         self._pendiente = False
         self.done(QDialog.DialogCode.Accepted)
 
-    def _alternar(self):
-        if not self._pendiente:
-            return
-        item = self.lista.currentItem()
-        if item and item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-            item.setCheckState(Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked)
-
-    def seleccionadas(self):
-        if self.continuar_con_predeterminadas:
-            return set(self._predeterminadas)
-        return {self.lista.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lista.count())
-                if self.lista.item(i).checkState() == Qt.CheckState.Checked
-                and self.lista.item(i).data(Qt.ItemDataRole.UserRole) != self._conservada}
-
-    def _actualizar(self, copia=None):
-        if (
-            copia is not None
-            and copia.data(Qt.ItemDataRole.UserRole) == self._conservada
-            and copia.checkState() != Qt.CheckState.Unchecked
-        ):
-            with QSignalBlocker(self.lista):
-                copia.setCheckState(Qt.CheckState.Unchecked)
-        self.aplicar.setEnabled(self._pendiente and self._validas and 0 < len(self.seleccionadas()) < self.lista.count())
-        self.predeterminadas.setEnabled(self._pendiente and self._original is not None
-                                       and 0 < len(self._predeterminadas) < self.lista.count())
-        self.omitir.setEnabled(self._pendiente)
-        item = self.lista.currentItem()
-        self.conservar_copia.setEnabled(
-            self._pendiente and self._validas and item is not None
-            and item.data(Qt.ItemDataRole.UserRole) != self._conservada
+    def _actualizar(self):
+        elegida = self._decisiones.get(self._caso)
+        for fila in range(self.lista.count()):
+            item = self.lista.item(fila)
+            item.setCheckState(Qt.CheckState.Checked if item.data(Qt.ItemDataRole.UserRole) == elegida
+                               else Qt.CheckState.Unchecked)
+        fila = self.lista.currentRow()
+        completa = len(self._decisiones) == len(self._casos)
+        self.anterior.setEnabled(self._pendiente and (fila > 0 or self._caso > 0))
+        self.siguiente.setEnabled(
+            self._pendiente and (fila + 1 < self.lista.count() or self._caso + 1 < len(self._casos))
         )
+        self.aplicar.setEnabled(self._pendiente and completa)
+        self.aplicar.setText("Terminar revisión" if completa and not any(self._decisiones.values())
+                             else "Eliminar sobrantes")
+        self.predeterminadas.setEnabled(self._pendiente and not completa)
+        self.omitir.setEnabled(self._pendiente)
+        self._rotular_copia_actual()
         self._actualizar_zoom()

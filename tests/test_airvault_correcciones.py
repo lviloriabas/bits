@@ -331,6 +331,22 @@ def test_la_eleccion_explicita_del_visor_permita_conservar_otra_copia(monkeypatc
     assert len(pedidas) == 1 and f')("{original}", "onDeletePage", "{nueva}"' in pedidas[0]
 
 
+def test_cambio_de_documento_entre_revision_y_borrado_impide_aplicarlo(tmp_path):
+    correccion = planificar(_excepciones(("HP-9913CMP", "DUPLICATED 2008159(2x)")))[0]
+    revisadas = copias_en(_REJILLA, correccion.log_number)
+    filas = [dict(f) for f in _REJILLA]
+    filas[0]["documento"] = "documento-nuevo"
+    actuales = copias_en(filas, correccion.log_number)
+    pagina = _PaginaFalsa(filas)
+    corrector = CorrectorLogPageAudit(AirVaultConfig(), ResolutorFlota())
+    corrector.auditoria = tmp_path / "auditoria.jsonl"
+    eleccion = SeleccionCopias(revisadas[0].clave, frozenset({revisadas[1].clave}))
+    with pytest.raises(ControlNoEncontrado, match="cambiaron desde la revisión"):
+        corrector._borrar(pagina, correccion, actuales, False, revision=(revisadas, eleccion))
+    assert not pagina.ordenes
+    assert not corrector.auditoria.exists()
+
+
 def test_preview_no_permite_borrar_todas_las_copias(monkeypatch):
     pagina = _PaginaFalsa(_REJILLA)
     corrector = CorrectorLogPageAudit(AirVaultConfig(), ResolutorFlota())

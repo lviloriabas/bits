@@ -7,7 +7,7 @@ from app.utils.mensajes import mensaje_error
 from datetime import date
 from itertools import islice
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event
 from typing import Optional
 from urllib.parse import parse_qs, urlsplit
 
@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QCheckBox,
     QDateEdit,
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QStyle,
+    QStyledItemDelegate,
     QStyleOptionFrame,
     QTableWidget,
     QTableWidgetItem,
@@ -118,7 +120,7 @@ CORREGIR_TOOLTIP = (
 )
 
 CORREGIR_SELECCION_TOOLTIP = (
-    "Corrige las filas seleccionadas. Marque las casillas para elegir varias."
+    "Corrige las filas marcadas."
 )
 
 ADVERTENCIA_CORRECCION = "El borrado es irreversible en BITS."
@@ -338,7 +340,7 @@ class WebReportsWorker(_TrabajoEnEdge):
 class CorreccionWorker(_TrabajoEnEdge):
     """Aplica el plan en AirVault fuera del hilo de la interfaz."""
 
-    previa = Signal(object, object, object)
+    previa = Signal(object)
 
     def _mensaje_fallo(self, error: Exception) -> str:
         logger.exception("Se interrumpió la corrección de bitácoras")
@@ -355,46 +357,35 @@ class CorreccionWorker(_TrabajoEnEdge):
         self.mostrar_previas = False
         self.cache_previa = {}
         self._respuesta_previa = Event()
-        self._candado_revision = Lock()
         self._seleccion_previa = None
 
     def responder_previa(self, seleccion):
         self._seleccion_previa = seleccion
         self._respuesta_previa.set()
 
-    def _revisar(self, correccion, vistas, elegidas):
-        # Cada diálogo conserva su respuesta aunque las imágenes de otros
-        # casos se estén descargando al mismo tiempo.
-        while not self._candado_revision.acquire(timeout=.2):
+    def _revisar_lote(self, casos):
+        preparadas = []
+        for correccion, vistas in casos:
             if self._cancelado():
                 raise ConsultaCancelada()
-        try:
+            preparadas.append((correccion, preparar_vistas(vistas)))
+        self._respuesta_previa.clear()
+        self._seleccion_previa = None
+        self.previa.emit(preparadas)
+        while not self._respuesta_previa.wait(.2):
             if self._cancelado():
                 raise ConsultaCancelada()
-            if not self.mostrar_previas:
-                return set(elegidas)
-            self._respuesta_previa.clear()
-            self._seleccion_previa = None
-            preparadas = preparar_vistas(vistas)
-            if self._cancelado():
-                raise ConsultaCancelada()
-            self.previa.emit(correccion, preparadas, elegidas)
-            while not self._respuesta_previa.wait(.2):
-                if self._cancelado():
-                    raise ConsultaCancelada()
-            if self._cancelado():
-                raise ConsultaCancelada()
-            return self._seleccion_previa
-        finally:
-            self._candado_revision.release()
+        if self._cancelado():
+            raise ConsultaCancelada()
+        return self._seleccion_previa
 
     def _trabajar(self):
         # Sin ensayo porque a este hilo solo se llega después de que alguien
         # haya leído el plan y lo haya autorizado. Cada caso se sigue
         # comprobando contra la pantalla antes de escribir nada.
         corrector = CorrectorLogPageAudit(self._config)
-        corrector.revisar = self._revisar
-        corrector.revision_activa = lambda: self.mostrar_previas
+        if self.mostrar_previas:
+            corrector.revisar_lote = self._revisar_lote
         corrector.cache_previa = self.cache_previa
         return corrector.aplicar(
             self._plan,
@@ -433,12 +424,19 @@ class WebSearchWorker(_TrabajoEnEdge):
 
 class _TablaWebReports(QTableWidget):
     def selectionCommand(self, indice, evento=None):
-        # La casilla cambia solo su fila. El resto conserva Ctrl y Mayús.
-        if indice.column() == COLUMNA_SELECCION and evento is not None and evento.type() in (
+        if evento is not None and evento.type() in (
             QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
-        ):
+        ) and not evento.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
             return QItemSelectionModel.SelectionFlag.NoUpdate
         return super().selectionCommand(indice, evento)
+
+
+class _CasillaDeFila(QStyledItemDelegate):
+    def editorEvent(self, evento, modelo, opcion, indice):
+        if evento.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                             QEvent.Type.MouseButtonDblClick):
+            return False
+        return super().editorEvent(evento, modelo, opcion, indice)
 
 
 class WebReportsWindow(QDialog):
@@ -590,7 +588,7 @@ class WebReportsWindow(QDialog):
         grid.addLayout(opciones, 1, 0, 1, 8)
 
         ayuda = QLabel(
-            "Las celdas subrayadas abren la página o el libro en Web Search."
+            "Haga doble clic en un enlace para abrirlo en Web Search."
         )
         ayuda.setWordWrap(True)
         pintar_del_tema(ayuda, lambda: f"color: {color_ayuda()};")
@@ -618,8 +616,7 @@ class WebReportsWindow(QDialog):
         self.tabla.horizontalHeader().setSortIndicator(COLUMNA_TIPO, Qt.SortOrder.DescendingOrder)
         self.tabla.setSortingEnabled(True)
         self.tabla.setToolTip(
-            "Consultar no modifica AirVault. Las celdas subrayadas abren "
-            "Web Search. Marque las casillas para seleccionar varias filas."
+            "Consultar no modifica AirVault. Haga clic en las filas para seleccionarlas."
         )
         self.tabla.setAccessibleName("Excepciones de Log Page Audit")
         # Sin seguimiento del ratón no llega «cellEntered», y sin él el
@@ -627,7 +624,9 @@ class WebReportsWindow(QDialog):
         # columnas que abren algo.
         self.tabla.setMouseTracking(True)
         self.tabla.cellEntered.connect(self._al_pasar_por_la_celda)
-        self.tabla.cellClicked.connect(self._al_pulsar_la_celda)
+        self.tabla.setItemDelegateForColumn(COLUMNA_SELECCION, _CasillaDeFila(self.tabla))
+        self.tabla.cellClicked.connect(self._al_pulsar_fila)
+        self.tabla.cellDoubleClicked.connect(self._al_pulsar_la_celda)
         style_data_table(self.tabla)
         align_vertical_scrollbar_to_header(self.tabla)
         self._ajustar_columnas()
@@ -674,7 +673,6 @@ class WebReportsWindow(QDialog):
         # Mirar las páginas antes de borrarlas cuesta cargarlas, así que
         # quien trabaja sin ellas las apaga: apagadas se quedan.
         recordar(WEB_REPORTS, "revisar_imagenes", self.mostrar_previas)
-        self.mostrar_previas.toggled.connect(self._cambiar_revision)
         self._cache_previa = {}
         cuerpo.addLayout(self._fila_botones())
         # Después de los botones: lo que hace al cambiar la selección es
@@ -805,6 +803,7 @@ class WebReportsWindow(QDialog):
         worker.finished.connect(worker.deleteLater)
         self._worker = worker
         self._habilitar(False)
+        self.mostrar_previas.setEnabled(False)
         self.progreso.setRange(0, 100)
         self.progreso.setValue(0)
         self.resumen.setText("Corrigiendo en AirVault…")
@@ -815,39 +814,22 @@ class WebReportsWindow(QDialog):
         )
         worker.start()
 
-    def _cambiar_revision(self, activa):
-        worker = self._worker
-        if isinstance(worker, CorreccionWorker):
-            worker.mostrar_previas = activa
-            if not activa and self._revision_actual is not None:
-                self._revision_actual.usar_predeterminadas()
-
-    def _revisar_copias(self, correccion, vistas, elegidas):
+    def _revisar_copias(self, casos):
         worker = self.sender()
         if worker is not self._worker or worker._cancelado():
-            worker.responder_previa(None)
             return
-        if not worker.mostrar_previas:
-            worker.responder_previa(set(elegidas))
-            return
-        dialogo = self._revision_actual
-        if dialogo is None:
-            dialogo = RevisionCopiasDialog(correccion, vistas, elegidas)
-            dialogo.setWindowIcon(self.windowIcon())
-            self._revision_actual = dialogo
-            dialogo.respuesta.connect(self._responder_revision)
-            dialogo.cancelar.connect(self._cancelar_revision)
-            dialogo.show()
-        else:
-            dialogo.cargar(correccion, vistas, elegidas)
+        dialogo = RevisionCopiasDialog(casos)
+        dialogo.setWindowIcon(self.windowIcon())
+        self._revision_actual = dialogo
+        dialogo.respuesta.connect(self._responder_revision)
+        dialogo.cancelar.connect(self._cancelar_revision)
+        dialogo.show()
 
     def _responder_revision(self, seleccion):
         dialogo = self._revision_actual
         worker = self._worker
         if dialogo is None or not isinstance(worker, CorreccionWorker) or worker._cancelado():
             return
-        if dialogo.continuar_con_predeterminadas:
-            self.mostrar_previas.setChecked(False)
         worker.responder_previa(seleccion)
 
     def _cancelar_revision(self):
@@ -1229,7 +1211,7 @@ class WebReportsWindow(QDialog):
         fuente.setUnderline(True)
         item.setFont(fuente)
         item.setToolTip(
-            f"Clic para abrir {self._lo_que_abre(columna, item.text())} en "
+            f"Doble clic para abrir {self._lo_que_abre(columna, item.text())} en "
             "Web Search."
         )
 
@@ -1259,6 +1241,16 @@ class WebReportsWindow(QDialog):
         self._abrir_en_web_search(
             url, self._lo_que_abre(columna, item.text())
         )
+
+    def _al_pulsar_fila(self, fila: int, _columna: int) -> None:
+        if self._filas_pendientes is not None or QApplication.keyboardModifiers() & (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        ):
+            return
+        item = self.tabla.item(fila, COLUMNA_SELECCION)
+        if item is not None:
+            item.setCheckState(Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked
+                               else Qt.CheckState.Checked)
 
     def _abrir_en_web_search(self, url: str, etiqueta: str) -> None:
         """Abre otra pestaña incluso mientras se consulta, corrige o abre otra."""
@@ -1344,6 +1336,7 @@ class WebReportsWindow(QDialog):
         # detrás de un trabajo que ya no existe.
         self._cerrar_cronometro(aprender=False)
         self._worker = None
+        self.mostrar_previas.setEnabled(True)
         self._habilitar(not self._aperturas)
         self.progreso.setRange(0, 100)
         self._cerrar_si_termino()

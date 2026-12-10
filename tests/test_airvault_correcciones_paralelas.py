@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Barrier, Event, Lock, get_ident
 
@@ -510,76 +510,89 @@ def test_cierra_solo_la_pestana_temporal_aunque_edge_se_conserve(monkeypatch):
     assert pagina.ws is None
 
 
-def test_las_revisiones_paralelas_conservan_su_respuesta(app):
+def test_el_worker_espera_una_respuesta_para_todo_el_lote(app):
     worker = CorreccionWorker(AirVaultConfig(), [])
-    worker.mostrar_previas = True
-    primera_abierta = Event()
-    segunda_llama = Event()
-    contestar_primera = Event()
+    abierta = Event()
+    casos = [("primera", []), ("segunda", [])]
     expuestas = []
 
-    def mostrar(caso, _vistas, _elegidas):
-        expuestas.append(caso)
-        if caso == "primera":
-            primera_abierta.set()
-            assert contestar_primera.wait(3)
-        worker.responder_previa({caso})
+    def mostrar(preparadas):
+        expuestas.extend(preparadas)
+        abierta.set()
 
     worker.previa.connect(mostrar, Qt.ConnectionType.DirectConnection)
-
-    def pedir_segunda():
-        segunda_llama.set()
-        return worker._revisar("segunda", [], set())
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        primera = pool.submit(worker._revisar, "primera", [], set())
-        assert primera_abierta.wait(3)
-        segunda = pool.submit(pedir_segunda)
-        try:
-            assert segunda_llama.wait(3)
-            with pytest.raises(TimeoutError):
-                segunda.result(timeout=.1)
-            assert expuestas == ["primera"]
-        finally:
-            contestar_primera.set()
-        assert primera.result(timeout=3) == {"primera"}
-        assert segunda.result(timeout=3) == {"segunda"}
-    assert expuestas == ["primera", "segunda"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        revision = pool.submit(worker._revisar_lote, casos)
+        assert abierta.wait(3)
+        assert expuestas == casos
+        assert not revision.done()
+        worker.responder_previa({1: "elecci?n", 2: None})
+        assert revision.result(timeout=3) == {1: "elecci?n", 2: None}
 
 
-def test_cancelar_despierta_la_revision_que_espera_turno(app):
+def test_cancelar_despierta_al_worker_que_espera_confirmacion(app):
     worker = CorreccionWorker(AirVaultConfig(), [])
-    worker._candado_revision.acquire()
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            revision = pool.submit(worker._revisar, "esperando", [], set())
-            worker.cancelar()
-            with pytest.raises(ConsultaCancelada):
-                revision.result(timeout=3)
-    finally:
-        worker._candado_revision.release()
+    abierta = Event()
+    worker.previa.connect(lambda _casos: abierta.set(), Qt.ConnectionType.DirectConnection)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        revision = pool.submit(worker._revisar_lote, [("primera", [])])
+        assert abierta.wait(3)
+        worker.cancelar()
+        with pytest.raises(ConsultaCancelada):
+            revision.result(timeout=3)
 
 
-def test_apagar_el_visor_libera_los_casos_que_esperan_con_su_opcion_default(app):
-    worker = CorreccionWorker(AirVaultConfig(), [])
-    worker.mostrar_previas = True
-    primera_abierta = Event()
-    cerrar_primera = Event()
-    expuestas = []
+@pytest.mark.parametrize("cancelar_revision", [False, True])
+def test_el_lote_revisa_todas_las_copias_antes_de_escribir(monkeypatch, cancelar_revision):
+    from datetime import datetime
+    from app.airvault.correcciones import Copia, SeleccionCopias
 
-    def mostrar(caso, _vistas, elegidas):
-        expuestas.append(caso)
-        primera_abierta.set()
-        assert cerrar_primera.wait(3)
-        worker.mostrar_previas = False
-        worker.responder_previa(elegidas)
+    primero, segundo = _caso(0), _caso(1)
+    mover = replace(_caso(2), accion=ACCION_REINDEXAR)
+    plan = [primero, segundo, mover]
+    copias = tuple(Copia(str(i), str(i), str(i), datetime(2026, 1, i + 1), "HP-9913CMP", 1, "LOG PAGE")
+                   for i in range(2))
+    escritura = []
+    cancelado = Event()
 
-    worker.previa.connect(mostrar, Qt.ConnectionType.DirectConnection)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        primera = pool.submit(worker._revisar, "primera", [], {"a"})
-        assert primera_abierta.wait(3)
-        segunda = pool.submit(worker._revisar, "segunda", [], {"b", "c"})
-        cerrar_primera.set()
-        assert primera.result(timeout=3) == {"a"}
-        assert segunda.result(timeout=3) == {"b", "c"}
-    assert expuestas == ["primera"]
+    class Navegador:
+        def __init__(self, _perfil):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            pass
+
+        def abrir(self, *_args, **_kw):
+            return {}
+
+    def atender(_navegador, _version, correccion, _cancelar, _ensayo, *, preparar=None, revision=None):
+        if preparar is not None:
+            preparar(correccion, [(c, b"png") for c in copias])
+            return Resultado(correccion)
+        escritura.append((correccion, revision))
+        return Resultado(correccion, hecho=True)
+
+    eleccion = SeleccionCopias("1", frozenset({"0"}))
+
+    def revisar(casos):
+        assert [c for c, _ in casos] == [primero, segundo]
+        assert escritura == []
+        if cancelar_revision:
+            cancelado.set()
+        return {id(primero): eleccion, id(segundo): None}
+
+    monkeypatch.setattr(correcciones, "_NavegadorDeCorrecciones", Navegador)
+    monkeypatch.setattr(correcciones, "esperar_acceso", lambda *_: None)
+    corrector = CorrectorLogPageAudit(AirVaultConfig(), ResolutorFlota())
+    monkeypatch.setattr(corrector, "_un_caso", atender)
+    corrector.revisar_lote = revisar
+    if cancelar_revision:
+        with pytest.raises(ConsultaCancelada):
+            corrector.aplicar(plan, cancelar=cancelado.is_set, ensayo=False)
+        assert escritura == []
+    else:
+        corrector.aplicar(plan, cancelar=cancelado.is_set, ensayo=False)
+        assert set(escritura) == {(primero, (copias, eleccion)), (mover, None)}

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QTimer, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox, QStyle, QStyleOptionViewItem
 
@@ -14,7 +12,6 @@ from app.airvault.correcciones import (
     ACCION_BORRAR,
     ACCION_REINDEXAR,
     ACCION_REVISAR,
-    Copia,
     Resultado,
 )
 from app.airvault.web_reports import TIPO_MAL_INDEXADA, parsear_filas
@@ -95,7 +92,8 @@ def test_las_casillas_acumulan_filas_y_conservan_su_bitacora_al_ordenar(app, tmp
 
     try:
         marcar(0)
-        marcar(1)
+        rect = tabla.visualItemRect(tabla.item(1, 1))
+        QTest.mouseClick(tabla.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
         assert {c.log_number for c in ventana.plan_seleccionado()} == {"2008158", "2008159"}
         tabla.sortItems(COLUMNA_BITACORA, Qt.SortOrder.AscendingOrder)
         marcar(0)
@@ -370,58 +368,6 @@ def test_elegir_la_mal_indexada_sola_no_la_da_por_reindexable(
         ventana.close()
 
 
-def test_desactivar_revision_durante_el_trabajo_llega_al_worker(app, tmp_path):
-    ventana = WebReportsWindow(tmp_path)
-    worker = modulo_ventana.CorreccionWorker(AirVaultConfig(), [], ventana)
-    worker.mostrar_previas = True
-    ventana._worker = worker
-    ventana._habilitar(False)
-    assert ventana.mostrar_previas.isEnabled()
-    ventana.mostrar_previas.setChecked(False)
-    assert not worker.mostrar_previas
-    ventana.mostrar_previas.setChecked(True)
-    assert worker.mostrar_previas
-
-
-def test_la_previa_que_ya_estaba_en_cola_respeta_desactivar(app, tmp_path, monkeypatch):
-    ventana = WebReportsWindow(tmp_path)
-    worker = modulo_ventana.CorreccionWorker(AirVaultConfig(), [], ventana)
-    ventana._worker = worker
-    monkeypatch.setattr(ventana, "sender", lambda: worker)
-    ventana._revisar_copias(None, [], {"posterior"})
-    assert worker._respuesta_previa.is_set()
-    assert worker._seleccion_previa == {"posterior"}
-
-
-def test_el_boton_del_visor_continua_y_apaga_las_siguientes_previas(app, tmp_path, monkeypatch):
-    ventana = WebReportsWindow(tmp_path)
-    worker = modulo_ventana.CorreccionWorker(AirVaultConfig(), [], ventana)
-    worker.mostrar_previas = True
-    ventana._worker = worker
-    monkeypatch.setattr(ventana, "sender", lambda: worker)
-    pixmap = QPixmap(100, 100)
-    pixmap.fill(Qt.GlobalColor.white)
-    datos = QByteArray()
-    buffer = QBuffer(datos)
-    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    pixmap.save(buffer, "PNG")
-    vistas = [
-        (Copia(str(i), str(i), str(i), datetime(2026, 1, i + 1), "HP-9913CMP", 1, "LOG PAGE"), bytes(datos))
-        for i in range(3)
-    ]
-    correccion = _excepciones(("HP-9913CMP", "DUPLICATED 2008159(3x)"))[0]
-
-    ventana._revisar_copias(correccion, modulo_ventana.preparar_vistas(vistas), {"1", "2"})
-    dialogo = ventana._revision_actual
-    dialogo.lista.item(0).setCheckState(Qt.CheckState.Checked)
-    dialogo.predeterminadas.click()
-    assert worker._seleccion_previa == {"1", "2"}
-    assert not worker.mostrar_previas
-    assert not ventana.mostrar_previas.isChecked()
-    assert ventana._revision_actual is dialogo
-    assert dialogo.isVisible()
-
-
 def _revision_abierta(app, tmp_path, monkeypatch):
     from tests.test_revision_copias import _vistas
 
@@ -431,39 +377,27 @@ def _revision_abierta(app, tmp_path, monkeypatch):
     ventana._worker = worker
     monkeypatch.setattr(ventana, "sender", lambda: worker)
     correccion = _excepciones(("HP-9913CMP", "DUPLICATED 2008159(3x)"))[0]
-    ventana._revisar_copias(correccion, _vistas(3), {"1", "2"})
+    ventana._revisar_copias([(correccion, _vistas(3))])
     return ventana, worker, correccion
 
 
-def test_reutiliza_el_visor_tras_eliminar_y_omitir(app, tmp_path, monkeypatch):
-    from tests.test_revision_copias import _vistas
-
+def test_la_revision_entrega_sus_elecciones_solo_al_confirmar(app, tmp_path, monkeypatch):
     ventana, worker, correccion = _revision_abierta(app, tmp_path, monkeypatch)
     dialogo = ventana._revision_actual
+    dialogo.predeterminadas.click()
+    assert not worker._respuesta_previa.is_set()
     dialogo.aplicar.click()
-    assert worker._seleccion_previa == {"1", "2"}
-    assert dialogo.isVisible()
-    assert not dialogo.aplicar.isEnabled()
-    worker._respuesta_previa.clear()
-    siguiente = _excepciones(("HP-9913CMP", "DUPLICATED 2008160(2x)"))[0]
-    ventana._revisar_copias(siguiente, _vistas(2), {"1"})
-    assert ventana._revision_actual is dialogo
-    assert "2008160" in dialogo.windowTitle()
-    assert dialogo.lista.count() == 2
-    dialogo.omitir.click()
     assert worker._respuesta_previa.is_set()
-    assert worker._seleccion_previa is None
-    assert not worker._cancelado()
-    assert dialogo.isVisible()
+    assert worker._seleccion_previa[id(correccion)].eliminar == {"1", "2"}
     ventana._al_terminar()
     assert ventana._revision_actual is None
     assert not dialogo.isVisible()
-    assert not worker._cancelado()
 
 
 def test_la_x_del_visor_cancela_tambien_despues_de_aplicar(app, tmp_path, monkeypatch):
     ventana, worker, _ = _revision_abierta(app, tmp_path, monkeypatch)
     dialogo = ventana._revision_actual
+    dialogo.predeterminadas.click()
     dialogo.aplicar.click()
     dialogo.close()
     assert worker._cancelado()
