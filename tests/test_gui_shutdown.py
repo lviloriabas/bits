@@ -112,6 +112,36 @@ class _WaitingWorker(QThread):
         self.liberar.wait(2)
 
 
+def test_el_cierre_espera_una_entrega_de_ocr_que_ya_esta_en_cola(window, app):
+    ocr = _WaitingWorker(window)
+    escritura = _WaitingWorker(window)
+    window._worker = ocr
+    window._run_started = time.monotonic()
+
+    def guardar():
+        window._outputs_worker = escritura
+        escritura.start()
+
+    ocr.finished.connect(guardar)
+    ocr.finished.connect(window._on_pipeline_thread_finished)
+    window.show()
+    try:
+        ocr.start()
+        ocr.liberar.set()
+        assert ocr.wait(1000)
+        assert not window.close()
+        assert window.isVisible()
+        assert _until(app, escritura.isRunning)
+        assert window.isVisible()
+        escritura.liberar.set()
+        assert _until(app, lambda: not window.isVisible())
+    finally:
+        ocr.liberar.set()
+        escritura.liberar.set()
+        ocr.wait()
+        escritura.wait()
+
+
 def test_el_cierre_no_espera_la_consulta_de_version_nueva(
     window, app, monkeypatch,
 ):
@@ -172,13 +202,13 @@ def test_la_respuesta_de_version_nueva_llega_sin_bloquear(
 def test_sin_paginas_en_curso_el_cierre_no_habla_de_paginas(
     window, app, monkeypatch,
 ):
-    limpieza = _WaitingWorker(window)
-    window._browser_shutdown_worker = limpieza
+    lectura = _WaitingWorker(window)
+    window._input_scan_worker = lectura
     preguntas = []
     monkeypatch.setattr(
         window, "_confirmar_corte", lambda *a: preguntas.append(a) or True,
     )
-    limpieza.start()
+    lectura.start()
     window.show()
     try:
         window.close()
@@ -187,11 +217,11 @@ def test_sin_paginas_en_curso_el_cierre_no_habla_de_paginas(
         # Volver a cerrar no ofrece cortar paginas que no existen.
         window.close()
         assert not preguntas
-        QTimer.singleShot(20, limpieza.liberar.set)
+        QTimer.singleShot(20, lectura.liberar.set)
         assert _until(app, lambda: not window.isVisible())
     finally:
-        limpieza.liberar.set()
-        limpieza.wait()
+        lectura.liberar.set()
+        lectura.wait()
 
 
 def test_con_ocr_en_curso_el_cierre_conserva_su_aviso(window, app, monkeypatch):
@@ -215,12 +245,14 @@ def test_con_ocr_en_curso_el_cierre_conserva_su_aviso(window, app, monkeypatch):
         ocr.wait()
 
 
-def test_el_cierre_del_navegador_no_bloquea_qt(window, app, monkeypatch):
+def test_el_navegador_termina_despues_de_cerrar_la_ventana(window, app, monkeypatch):
     from app.airvault import navegador
 
     liberar = Event()
     iniciada = Event()
     hilos = []
+    salidas = []
+    window.cierre_listo.connect(lambda: salidas.append(True))
 
     def cerrar():
         hilos.append(get_ident())
@@ -232,18 +264,82 @@ def test_el_cierre_del_navegador_no_bloquea_qt(window, app, monkeypatch):
     window.show()
     try:
         inicio = time.monotonic()
-        window.close()
+        assert window.close()
         assert time.monotonic() - inicio < .5
-        assert window.isVisible()
+        assert not window.isVisible()
+        assert not window._closing
         assert iniciada.wait(1)
+        assert salidas == []
         QTimer.singleShot(20, liberar.set)
-        assert _until(app, lambda: not window.isVisible())
+        assert _until(app, lambda: bool(salidas))
+        window._al_salir()
+        assert salidas == [True]
         assert len(hilos) == 1
         assert hilos[0] != get_ident()
     finally:
         liberar.set()
         if window._browser_shutdown_worker is not None:
             window._browser_shutdown_worker.wait()
+
+
+def test_un_render_en_curso_no_retiene_la_ventana(window, app, monkeypatch):
+    from app.vision import pdf_loader
+
+    liberar = Event()
+    iniciado = Event()
+    salidas = []
+    window.cierre_listo.connect(lambda: salidas.append(True))
+
+    def renderizar(*_args, **_kwargs):
+        iniciado.set()
+        liberar.wait(3)
+        raise OSError("Se cerró el PDF de prueba")
+
+    monkeypatch.setattr(pdf_loader, "render_page", renderizar)
+    window.show()
+    try:
+        window._preview_loader.requested.emit(1, "libro.pdf", None)
+        assert _until(app, iniciado.is_set)
+        assert window.close()
+        assert not window.isVisible()
+        assert window._preview_thread.isRunning()
+        assert salidas == []
+        liberar.set()
+        assert _until(app, lambda: bool(salidas))
+        assert not window._preview_thread.isRunning()
+    finally:
+        liberar.set()
+        window._preview_thread.wait()
+
+
+def test_la_escritura_del_visor_csv_termina_antes_de_salir(window, app, tmp_path):
+    from app.gui.csv_viewer import CsvViewerWindow
+
+    visor = CsvViewerWindow(tmp_path)
+    window._csv_viewer = visor
+    escritura = _WaitingWorker(visor)
+    visor._outputs_worker = escritura
+    escritura.finished.connect(visor._on_outputs_finished)
+    ventana_lista = []
+    window.cierre_listo.connect(lambda: ventana_lista.append(True))
+    window.show()
+    visor.show()
+    escritura.start()
+    try:
+        inicio = time.monotonic()
+        assert not window.close()
+        assert time.monotonic() - inicio < .5
+        assert window.isVisible()
+        assert not visor.isEnabled()
+        assert ventana_lista == []
+        QTimer.singleShot(20, escritura.liberar.set)
+        assert _until(app, lambda: bool(ventana_lista))
+        assert visor._outputs_worker is None
+        assert not visor.isVisible()
+        assert not window.isVisible()
+    finally:
+        escritura.liberar.set()
+        escritura.wait()
 
 
 def test_cancela_la_sesion_y_libera_batches_antes_del_navegador(
@@ -296,6 +392,7 @@ def test_cancela_la_sesion_y_libera_batches_antes_del_navegador(
         assert not orden
         QTimer.singleShot(20, liberar.liberar.set)
         assert _until(app, lambda: not window.isVisible())
+        assert _until(app, lambda: bool(orden))
         assert liberaciones == [True]
         assert orden == ["navegador"]
     finally:

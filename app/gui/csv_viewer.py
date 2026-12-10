@@ -1673,6 +1673,7 @@ class CsvViewerWindow(QMainWindow):
         self._search_worker: LogbookSearchWorker | None = None
         self._pending_search: LogbookQuery | None = None
         self._search_generation = 0
+        self._cerrando_aplicacion = False
         self._search_note = ""
         self._opening_search_match = False
         self._local_search_folders: set[Path] = set()
@@ -2008,6 +2009,17 @@ class CsvViewerWindow(QMainWindow):
         )
         pane = available * _PDF_PANE_SHARE // (_PDF_PANE_SHARE + _TABLE_SHARE)
         self.content_splitter.setSizes([pane, available - pane])
+
+    def preparar_cierre(self) -> list[QThread]:
+        """Deja que el cierre de BITS espere la búsqueda y las escrituras."""
+        if not self._cerrando_aplicacion:
+            self._cerrando_aplicacion = True
+            self.setEnabled(False)
+            self._reset_search()
+            if self._exportar_worker is not None:
+                self._exportar_worker.requestInterruption()
+        return [hilo for hilo in (self._search_worker, self._exportar_worker, self._outputs_worker)
+                if hilo is not None]
 
     def closeEvent(self, event) -> None:  # noqa: N802 - API Qt
         """Detiene los hilos antes de cerrar.

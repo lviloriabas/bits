@@ -280,6 +280,16 @@ def test_al_hacer_clic_actualiza_y_reinicia(window, app, monkeypatch):
     assert window.btn_actualizar.text() == "Reiniciando…"
 
 
+def test_terminar_una_actualizacion_durante_el_cierre_no_abre_otra_instancia(window, monkeypatch):
+    reinicios = []
+    monkeypatch.setattr(window, "_reiniciar_aplicacion", lambda: reinicios.append(True))
+    window._closing = True
+
+    window._on_actualizacion_terminada(True, "")
+
+    assert reinicios == []
+
+
 def test_si_el_pull_falla_lo_explica_y_deja_el_boton(window, app, monkeypatch):
     monkeypatch.setattr(
         actualizacion,

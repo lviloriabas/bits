@@ -30,7 +30,7 @@ def main() -> int:
     set_windows_process_taskbar_identity()
     setup_logging(Path("output") / "logs")
     try:
-        from PySide6.QtCore import QTimer
+        from PySide6.QtCore import Qt, QTimer
         from PySide6.QtWidgets import QApplication
         from app.airvault.navegador import mantener_navegadores_hasta_el_cierre
         from app.gui.main_window import MainWindow
@@ -59,6 +59,10 @@ def main() -> int:
     app.setWindowIcon(app_icon)
     mantener_navegadores_hasta_el_cierre()
     window = MainWindow()
+    # El perfil de Edge y el visor pueden terminar de cerrarse después de
+    # que desaparezca la última ventana.
+    app.setQuitOnLastWindowClosed(False)
+    window.cierre_listo.connect(app.quit, Qt.ConnectionType.QueuedConnection)
     window.setWindowIcon(app_icon)
     window.show()
     set_windows_taskbar_icon(window, icon)

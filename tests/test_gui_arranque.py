@@ -10,7 +10,8 @@ import pytest
 
 
 @pytest.mark.parametrize("sin_consola", [False, True])
-def test_arranque_y_cierre_con_interprete_portable(tmp_path, sin_consola):
+@pytest.mark.parametrize("con_edge", [False, True])
+def test_arranque_y_cierre_con_interprete_portable(tmp_path, sin_consola, con_edge):
     interprete = Path(sys.executable)
     if sin_consola:
         if os.name != "nt":
@@ -23,10 +24,12 @@ def test_arranque_y_cierre_con_interprete_portable(tmp_path, sin_consola):
         f"""
 import json, sys
 from pathlib import Path
+from threading import Event
 sys.path.insert(0, {str(raiz)!r})
 import run_gui
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
+from app.airvault import navegador
 from app.gui.main_window import MainWindow
 from app.utils import preferencias_ui
 from app.utils.logging import setup_logging
@@ -37,15 +40,32 @@ run_gui.setup_logging = lambda _ruta: setup_logging(carpeta / 'logs')
 MainWindow.load_initial_data = lambda self: None
 MainWindow.mostrar_novedades_instaladas = lambda self: None
 MainWindow.vigilar_actualizaciones = lambda self: None
+liberar = Event()
+limpieza = Event()
+ventana_cerrada = False
+def cerrar_edge():
+    if liberar.wait(5):
+        limpieza.set()
+if {con_edge!r}:
+    navegador.hay_navegadores_abiertos = lambda: True
+    navegador.cerrar_navegadores_al_salir = cerrar_edge
+
 ejecutar = QApplication.exec
 def ejecutar_y_cerrar(self):
-    QTimer.singleShot(100, self.closeAllWindows)
+    def solicitar_cierre():
+        global ventana_cerrada
+        ventana = next(w for w in self.topLevelWidgets() if isinstance(w, MainWindow))
+        self.closeAllWindows()
+        ventana_cerrada = not ventana.isVisible() and not limpieza.is_set()
+        liberar.set()
+    QTimer.singleShot(100, solicitar_cierre)
     return ejecutar()
 QApplication.exec = ejecutar_y_cerrar
 codigo = run_gui.main()
 logger.complete()
 (carpeta / 'resultado.json').write_text(json.dumps({{
     'codigo': codigo, 'sin_consola': sys.stderr is None,
+    'ventana_cerrada': ventana_cerrada, 'edge_cerrado': limpieza.is_set(),
 }}))
 """,
         encoding="utf-8",
@@ -63,6 +83,7 @@ logger.complete()
     assert proceso.returncode == 0, (proceso.stderr or b"").decode(errors="replace")
     assert json.loads(resultado.read_text()) == {
         "codigo": 0, "sin_consola": sin_consola,
+        "ventana_cerrada": True, "edge_cerrado": con_edge,
     }
     assert any("GUI iniciada" in ruta.read_text(encoding="utf-8")
                for ruta in (tmp_path / "logs").glob("*.log"))

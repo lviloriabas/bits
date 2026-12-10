@@ -615,6 +615,8 @@ class _BrowserShutdownWorker(QThread):
 class MainWindow(QMainWindow):
     """Ventana principal de la aplicación."""
 
+    cierre_listo = Signal()
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(APPLICATION_DISPLAY_NAME)
@@ -784,6 +786,8 @@ class MainWindow(QMainWindow):
         self._forzado = False
         self._cancel_pedido = False
         self._torn_down = False
+        self._cierre_final_iniciado = False
+        self._cierre_final_notificado = False
         self._browser_shutdown_worker: QThread | None = None
         self._shutdown_timer = QTimer(self)
         self._shutdown_timer.setInterval(_SHUTDOWN_POLL_MS)
@@ -834,7 +838,7 @@ class MainWindow(QMainWindow):
         # igual: destruirlos en marcha aborta el proceso.
         application = QApplication.instance()
         if application is not None:
-            application.aboutToQuit.connect(self._teardown)
+            application.aboutToQuit.connect(self._al_salir)
         self._attach_logger()
         self._refresh_templates()
         # Después de llenar el desplegable: antes no hay entre qué elegir.
@@ -982,9 +986,11 @@ class MainWindow(QMainWindow):
             worker.wait()
             worker.deleteLater()
         self._actualizar_worker = None
-        self.btn_rama.setEnabled(True)
         if salida:
             logger.info(f"git pull: {salida}")
+        if self._closing or self._torn_down:
+            return
+        self.btn_rama.setEnabled(True)
         if not ok:
             self.btn_actualizar.setEnabled(True)
             self.btn_actualizar.setText(_ACTUALIZAR_TEXTO)
@@ -4313,10 +4319,11 @@ class MainWindow(QMainWindow):
         )
         # Se actualiza una ventana libre, nunca una que tenga un batch en
         # vuelo. Las demás ejecuciones continúan en paralelo.
-        for ventana in reversed(self._airvault_windows):
-            if ventana.hilo() is None:
-                ventana.fijar_corrida(self._airvault_corrida)
-                break
+        if not (self._closing or self._torn_down):
+            for ventana in reversed(self._airvault_windows):
+                if ventana.hilo() is None:
+                    ventana.fijar_corrida(self._airvault_corrida)
+                    break
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         if self._outputs_context == "export":
@@ -4495,7 +4502,7 @@ class MainWindow(QMainWindow):
         self._spinner_active = False
         self.busy_label.setText("")
         self.progress.setRange(0, 100)
-        if self._closing:
+        if self._closing or self._torn_down:
             # La ventana está cerrando: ni se reactivan los botones ni se
             # encola otra exportación, que dejaría el cierre sin terminar.
             self._pending_export = False
@@ -5352,7 +5359,7 @@ class MainWindow(QMainWindow):
         self, page_number: int, pdf_path: str, qimage: QImage | None
     ) -> None:
         """Aplica el render solo si sigue siendo la página pedida."""
-        if (page_number, pdf_path) != self._preview_pending:
+        if self._torn_down or (page_number, pdf_path) != self._preview_pending:
             return  # respuesta obsoleta (el usuario ya navegó)
         if qimage is None:
             return
@@ -5563,37 +5570,62 @@ class MainWindow(QMainWindow):
             self._begin_shutdown(running)
             event.ignore()
             return
-        self._teardown()
+        self._teardown(esperar_visor=False)
         super().closeEvent(event)
+        self._iniciar_cierre_final()
 
     def _shutdown_workers(self) -> list[QThread]:
-        """Incluye consultas y limpieza que no son trabajo de procesamiento."""
+        """Recoge el trabajo activo y las liberaciones de batches de AirVault."""
         running = self._running_workers()
+        # Cuando isRunning() pasa a falso, Qt aún puede tener en cola el
+        # resultado que inicia la escritura de los datos o archiva los PDF.
+        for worker, resultado_pendiente in (
+            (self._worker, self._run_started is not None),
+            (self._outputs_worker, self._outputs_context is not None),
+        ):
+            if worker is not None and resultado_pendiente:
+                try:
+                    if worker.isFinished():
+                        running.append(worker)
+                except RuntimeError:
+                    pass
+        if self._csv_viewer is not None:
+            try:
+                running.extend(self._csv_viewer.preparar_cierre())
+            except RuntimeError:
+                pass
         for ventana in self._airvault_windows:
             try:
                 running.extend(ventana.preparar_cierre())
             except RuntimeError:
                 pass
-        # La consulta de version nueva no cuenta: corre en un hilo de fondo
-        # que el programa no necesita esperar para salir.
-        worker = self._browser_shutdown_worker
-        if worker is not None:
-            try:
-                if worker.isRunning() and worker not in running:
-                    running.append(worker)
-            except RuntimeError:
-                pass
-        # Edge se cierra solo cuando ningun trabajo ni liberacion de batches
-        # lo necesita. El hilo conserva la ventana hasta que termina.
-        if not running and self._browser_shutdown_worker is None:
-            from app.airvault.navegador import hay_navegadores_abiertos
+        return list(dict.fromkeys(running))
 
-            if hay_navegadores_abiertos():
-                worker = _BrowserShutdownWorker(self)
-                self._browser_shutdown_worker = worker
-                worker.start()
-                running.append(worker)
-        return running
+    def _iniciar_cierre_final(self) -> None:
+        """Termina los recursos locales mientras la ventana se cierra."""
+        if self._cierre_final_iniciado:
+            return
+        from app.airvault.navegador import hay_navegadores_abiertos
+
+        self._cierre_final_iniciado = True
+        self._preview_thread.finished.connect(self._comprobar_cierre_final)
+        # La sesión de Edge sigue disponible hasta que terminan las escrituras
+        # y se liberan los batches. Su perfil se guarda con la ventana cerrada.
+        if hay_navegadores_abiertos():
+            worker = _BrowserShutdownWorker(self)
+            self._browser_shutdown_worker = worker
+            worker.finished.connect(self._comprobar_cierre_final)
+            worker.start()
+        self._comprobar_cierre_final()
+
+    def _comprobar_cierre_final(self) -> None:
+        navegador = self._browser_shutdown_worker
+        if self._cierre_final_notificado or self._preview_thread.isRunning() or (
+            navegador is not None and navegador.isRunning()
+        ):
+            return
+        self._cierre_final_notificado = True
+        self.cierre_listo.emit()
 
     def _hay_paginas_en_curso(self) -> bool:
         """Si hay OCR o preprocesado leyendo paginas, lo unico que se corta."""
@@ -5651,7 +5683,8 @@ class MainWindow(QMainWindow):
         if not self._closing:
             self._closing = True
             logger.info(
-                f"Cierre solicitado: deteniendo {len(running)} tarea(s) en curso"
+                "Cierre solicitado: {} tarea(s) en curso ({})",
+                len(running), ", ".join(type(worker).__name__ for worker in running),
             )
             for worker in running:
                 cancelar = getattr(worker, "cancelar", None)
@@ -5680,25 +5713,37 @@ class MainWindow(QMainWindow):
             self._shutdown_timer.start()
 
     def _on_shutdown_tick(self) -> None:
-        """Cierra de verdad en cuanto el último hilo termina."""
+        """Cierra la ventana en cuanto terminan las operaciones activas."""
         if self._shutdown_workers():
             return
         self._shutdown_timer.stop()
         self.close()
 
-    def _teardown(self) -> None:
+    def _al_salir(self) -> None:
+        """Cubre salidas de Qt que no pasan por el cierre de la ventana."""
+        self._teardown()
+        if self._browser_shutdown_worker is not None:
+            self._browser_shutdown_worker.wait()
+        else:
+            from app.airvault.navegador import cerrar_navegadores_al_salir
+
+            cerrar_navegadores_al_salir()
+
+    def _teardown(self, *, esperar_visor: bool = True) -> None:
         """Detiene temporizadores e hilos propios antes de destruir la ventana.
 
-        Se ejecuta una sola vez: la llaman tanto el cierre de la ventana como
-        ``aboutToQuit``, y la segunda pasada no debe tocar nada.
+        Los recursos se detienen una sola vez. El cierre normal deja que la
+        vista previa termine en su hilo mientras la ventana ya está oculta.
         """
         if self._torn_down:
+            if esperar_visor:
+                self._preview_thread.wait(5000)
             return
         self._torn_down = True
         self._detach_logger()
         for timer in (
             self._timer, self._table_timer, self._log_timer,
-            self._shutdown_timer, self._resize_preview_timer,
+            self._shutdown_timer, self._resize_preview_timer, self._responsive_timer,
             self._actualizacion_timer, self._respuesta_actualizacion_timer,
         ):
             timer.stop()
@@ -5723,20 +5768,13 @@ class MainWindow(QMainWindow):
                 # El objeto C++ ya se destruyó con la ventana principal.
                 pass
         self._preview_thread.quit()
-        self._preview_thread.wait(5000)
-        if self._browser_shutdown_worker is not None:
-            self._browser_shutdown_worker.wait()
+        if esperar_visor:
+            self._preview_thread.wait(5000)
         # Red de seguridad: si algún hilo llegara vivo hasta aquí, esperarlo
         # es preferible a que Qt lo destruya en marcha y aborte el proceso.
         for worker in self._running_workers():
             worker.requestInterruption()
             worker.wait(10000)
-        # AirVault y Web Reports comparten un Edge durante toda la sesion.
-        # Ya sin hilos que lo usen, se cierra una sola vez y sin recorrer sus
-        # pestanas individualmente.
-        if self._browser_shutdown_worker is None:
-            from app.airvault.navegador import cerrar_navegadores_al_salir
-            cerrar_navegadores_al_salir()
 
 
 def _hoja_de_actualizar() -> str:
