@@ -7,7 +7,7 @@ import time
 
 from PySide6.QtCore import Qt, QThread
 from PySide6.QtGui import QColor, QImage, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QCheckBox
 
 from app.gui.csv_viewer import (
     CsvColumnModeButton,
@@ -237,10 +237,14 @@ def test_viewer_can_show_and_select_every_complete_column(tmp_path: Path):
         assert viewer.table.isColumnHidden(
             viewer.table_model.column_of("log_number_status")
         )
+        assert isinstance(viewer.column_toggle, QCheckBox)
+        assert viewer.column_toggle.isChecked()
+        assert "mostrar todas las columnas" in viewer.column_toggle.toolTip()
 
         viewer.column_toggle.click()
         app.processEvents()
 
+        assert not viewer.column_toggle.isChecked()
         assert not viewer.table.isColumnHidden(
             viewer.table_model.column_of("log_number_status")
         )
@@ -1071,22 +1075,38 @@ def test_page_is_scaled_to_fill_the_available_panel(tmp_path: Path, monkeypatch)
     viewer.load_paths([pdf_path])
     _await_page(app, viewer)
 
-    viewport = viewer.scroll.viewport().size()
+    viewport = viewer.scroll.viewport()
+    viewport_size = viewport.size()
+    horizontal = viewer.scroll.horizontalScrollBar()
+    vertical = viewer.scroll.verticalScrollBar()
     pixmap = viewer.image.pixmap()
     # Sin ajuste la página se renderizaba a tamaño fijo y solo se veía una
     # franja del borde superior.
-    assert pixmap.height() <= viewport.height()
-    assert pixmap.height() > viewport.height() * 0.8
-    assert pixmap.width() <= viewport.width()
+    assert pixmap.height() <= viewport_size.height()
+    assert pixmap.height() > viewport_size.height() * 0.8
+    assert pixmap.width() <= viewport_size.width()
     # El área útil del QLabel coincide con la imagen. Si el estilo vuelve a
     # reservar padding dentro del mismo tamaño, Qt recorta los cuatro bordes.
     assert viewer.image.contentsRect().size() == pixmap.size()
 
+    assert not horizontal.isEnabled() and not vertical.isEnabled()
+    center = viewport.rect().center()
+    anchor = viewer.image.mapFrom(viewport, center)
     viewer._zoom_by(2.0)
-    assert viewer.image.pixmap().height() > pixmap.height()
+    _settle(app)
+    assert horizontal.isEnabled() and vertical.isEnabled()
+    assert viewport.size() == viewport_size
+    zoomed = viewer.image.pixmap()
+    assert abs(zoomed.height() - 2 * pixmap.height()) <= 2
+    zoomed_anchor = viewer.image.mapFrom(viewport, center)
+    assert abs(zoomed_anchor.x() - 2 * anchor.x()) <= 2
+    assert abs(zoomed_anchor.y() - 2 * anchor.y()) <= 2
     assert viewer.zoom_label.text() == "200%"
 
     viewer.fit_page()
+    _settle(app)
+    assert not horizontal.isEnabled() and not vertical.isEnabled()
+    assert viewport.size() == viewport_size
     assert viewer.image.pixmap().height() == pixmap.height()
     viewer.close()
     app.processEvents()

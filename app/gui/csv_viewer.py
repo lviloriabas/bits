@@ -190,6 +190,8 @@ def _pdf_pane_qss() -> str:
         "#embeddedPdfPane QComboBox QAbstractItemView {"
         f" background: {c.PANE_CONTROL_BG}; color: {c.PANE_TEXT};"
         f" selection-background-color: palette(highlight); }}"
+        "#pdfSurface QScrollBar:disabled, #pdfSurface QScrollBar::handle:disabled {"
+        f" background: {c.PANE_SURFACE_BG}; }}"
         # El recuadro de zoom va al final: sus reglas y las del panel tienen la
         # misma especificidad y aquí gana la última.
     ) + scrollbars_qss("#embeddedPdfPane") + zoom_overlay_qss()
@@ -1021,6 +1023,19 @@ class EmbeddedPdfViewer(QFrame):
         documents.addWidget(self.locate_button)
         layout.addLayout(documents)
 
+        self.source_status = QLabel()
+        self.source_status.setObjectName("pdfSourceStatus")
+        self.source_status.setWordWrap(True)
+        self.source_status.setAccessibleName("Estado de los PDF de origen")
+        layout.addWidget(self.source_status)
+
+        self.run_stats = QLabel()
+        self.run_stats.setObjectName("pdfRunStats")
+        self.run_stats.setWordWrap(True)
+        self.run_stats.setAccessibleName("Estadísticas de la ejecución")
+        self.run_stats.setVisible(False)
+        layout.addWidget(self.run_stats)
+
         self.scroll = ZoomableScrollArea()
         self.scroll.setObjectName("pdfSurface")
         style_pdf_surface(self.scroll)
@@ -1029,6 +1044,15 @@ class EmbeddedPdfViewer(QFrame):
         self.scroll.setWidgetResizable(False)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll.setMinimumHeight(self._density.pdf_pane_min_height)
+        # Reserva el espacio incluso al ajustar la página. Así el área que
+        # determina la escala y el centro no cambia cuando la barra se activa.
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        for bar in (self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar()):
+            bar.setEnabled(False)
+            bar.rangeChanged.connect(
+                lambda minimum, maximum, bar=bar: bar.setEnabled(maximum > minimum)
+            )
         self.image = QLabel()
         self.image.setObjectName("pdfPage")
         self.image.setWordWrap(True)
@@ -1113,21 +1137,6 @@ class EmbeddedPdfViewer(QFrame):
             self.pagination, 0, 0, Qt.AlignmentFlag.AlignCenter
         )
         layout.addWidget(nav_bar)
-
-        # Las cifras de la ejecución, siempre a la vista: la paginación
-        # cuenta bitácoras, y la entrega lleva además los separadores.
-        self.run_stats = QLabel()
-        self.run_stats.setObjectName("pdfRunStats")
-        self.run_stats.setWordWrap(True)
-        self.run_stats.setAccessibleName("Estadísticas de la ejecución")
-        self.run_stats.setVisible(False)
-        layout.addWidget(self.run_stats)
-
-        self.source_status = QLabel()
-        self.source_status.setObjectName("pdfSourceStatus")
-        self.source_status.setWordWrap(True)
-        self.source_status.setAccessibleName("Estado de los PDF de origen")
-        layout.addWidget(self.source_status)
 
         self._update_source_status()
         self._show_placeholder(
@@ -1219,7 +1228,7 @@ class EmbeddedPdfViewer(QFrame):
         self._sync_controls()
 
     def set_run_stats(self, text: str, detail: str = "") -> None:
-        """Pone las cifras de la ejecución bajo la página; vacías, las oculta."""
+        """Muestra las cifras de la ejecución junto al origen del PDF."""
         self.run_stats.setText(text)
         self.run_stats.setToolTip(detail)
         self.run_stats.setVisible(bool(text))
@@ -1504,8 +1513,23 @@ class EmbeddedPdfViewer(QFrame):
         self._zoom_by(factor)
 
     def _zoom_by(self, factor: float) -> None:
-        self._zoom = min(_MAX_ZOOM, max(_MIN_ZOOM, self._zoom * factor))
+        zoom = min(_MAX_ZOOM, max(_MIN_ZOOM, self._zoom * factor))
+        if self._source is None or zoom == self._zoom:
+            return
+        viewport = self.scroll.viewport()
+        center = viewport.rect().center()
+        anchor = self.image.mapFrom(viewport, center)
+        size = self.image.size()
+        self._zoom = zoom
         self._render_page()
+        # Conserva el punto que se estaba mirando al pasar de una imagen
+        # centrada por Qt a una imagen con rango de desplazamiento.
+        self.scroll.horizontalScrollBar().setValue(
+            round(anchor.x() * self.image.width() / size.width()) - center.x()
+        )
+        self.scroll.verticalScrollBar().setValue(
+            round(anchor.y() * self.image.height() / size.height()) - center.y()
+        )
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - API Qt
         """Reajusta la página ante cualquier cambio del área visible.
@@ -1813,8 +1837,13 @@ class CsvViewerWindow(QMainWindow):
         recordar(VISOR, "mostrar_campos", self.fields_check)
         view_controls.addWidget(self.fields_check)
         view_controls.addStretch()
-        view_controls.addWidget(QLabel("Vista de la tabla:"))
-        self.column_toggle = CsvColumnModeButton()
+        self.column_toggle = QCheckBox("Columnas importantes")
+        self.column_toggle.setChecked(True)
+        self.column_toggle.setToolTip(
+            "Marque la casilla para mostrar solo las columnas seleccionadas en "
+            "«Elegir columnas…». Desmárquela para mostrar todas las columnas."
+        )
+        self.column_toggle.setAccessibleDescription(self.column_toggle.toolTip())
         self.column_toggle.setEnabled(False)
         self.column_toggle.setVisible(False)
         self.column_toggle.toggled.connect(self._apply_column_mode)
@@ -1867,7 +1896,7 @@ class CsvViewerWindow(QMainWindow):
         search_row.addWidget(self.search_context, 1)
         layout.addLayout(search_row)
 
-        self.export_options = ExportOptionsGroup(raiz=_PROGRAM_DIR)
+        self.export_options = ExportOptionsGroup(raiz=_PROGRAM_DIR, compact=True)
         layout.addWidget(self.export_options)
 
         # Horizontal, y con el PDF a la izquierda igual que la vista previa de

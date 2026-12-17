@@ -224,7 +224,7 @@ def _linea_de_bitacoras(resumen: ResumenCorrida) -> str:
 
 
 def texto_resumen(resumen: ResumenCorrida) -> str:
-    """Las líneas que se ven debajo de la página."""
+    """Las líneas de resumen que acompañan a la página."""
     lineas = [_linea_de_entrega(resumen), _linea_de_bitacoras(resumen)]
     return "\n".join(linea for linea in lineas if linea)
 

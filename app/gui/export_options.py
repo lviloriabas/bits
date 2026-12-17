@@ -34,12 +34,14 @@ from app.reports.csv_reporter import CSV_DATE_MONTH_END, CSV_DATE_SPECIFIC
 
 
 class ExportOptionsGroup(QGroupBox):
-    """Salida, separacion y fecha en dos filas compactas."""
+    """Opciones de formato, fecha, separación y división de la entrega."""
 
     def __init__(
         self,
         parent: QWidget | None = None,
         raiz: Path | str | None = None,
+        *,
+        compact: bool = False,
     ) -> None:
         super().__init__("Salida", parent)
         self._ruta_preferencias = (
@@ -119,7 +121,8 @@ class ExportOptionsGroup(QGroupBox):
 
         detail_row = QHBoxLayout()
         detail_row.setSpacing(8)
-        detail_row.addSpacing(self.controls_indent)
+        if not compact:
+            detail_row.addSpacing(self.controls_indent)
         self._detail_row = detail_row
         self.separation_menu = MultiSelectMenu(self)
         self.matricula_check = self._checkable_action(
@@ -152,7 +155,8 @@ class ExportOptionsGroup(QGroupBox):
 
         # Las opciones de division forman un bloque contra el margen derecho,
         # alineado con los botones de accion de la fila inferior.
-        detail_row.addStretch(1)
+        if not compact:
+            detail_row.addStretch(1)
         self.partes_check = QCheckBox("Dividir cada")
         self.partes_check.setToolTip(
             "Reparte el PDF único en varias partes sin cortar secciones."
@@ -179,7 +183,10 @@ class ExportOptionsGroup(QGroupBox):
         )
         self.partes_control = SpinBoxWithButtons(self.partes_spin)
         detail_row.addWidget(self.partes_control)
-        layout.addLayout(detail_row)
+        if compact:
+            main_row.addLayout(detail_row)
+        else:
+            layout.addLayout(detail_row)
 
         self.output_mode_combo.currentIndexChanged.connect(self._sync_parts)
         self.partes_check.toggled.connect(self._sync_parts)
