@@ -131,6 +131,7 @@ from app.gui.tokens import (
     RADIUS_CARD,
     RADIUS_CONTROL,
     WEIGHT_STRONG,
+    SPACE_S,
     SPACE_XS,
     blend,
     on_accent_text,
@@ -152,13 +153,12 @@ from app.gui.widgets import (
     configure_combo_box,
     configure_menu_button,
     data_table_qss,
-    hide_overlay_when_tight,
-    keep_overlay_clear_of_scrollbars,
     load_icon,
     pintar_del_tema,
     style_data_table,
     style_pdf_surface,
     window_stylesheet,
+    zoom_overlay_qss,
 )
 from app.gui.worker import OutputsWorker, PipelineWorker, PreprocessWorker
 from app.models.schemas import PageResult, Status, ValidationReport
@@ -685,7 +685,7 @@ class MainWindow(QMainWindow):
         # Render sin recuadros: permite repintar el overlay al cambiar la
         # selección de campos sin volver a rasterizar la página.
         self._preview_base_image: QImage | None = None
-        self._preview_zoom = 1.0  # 1.0 = ajustado a la altura disponible
+        self._preview_zoom = 1.0  # 1.0 = página completa
         # Geometria de preprocesado por pagina (deskew + alineacion), no
         # la imagen: ver PreprocessWorker.
         self._preprocess_geometry: dict[tuple[str, int], dict] = {}
@@ -1112,7 +1112,7 @@ class MainWindow(QMainWindow):
         colores, las tipografías y el radio de 6 px salen de la base y son los
         mismos en las dos densidades.
         """
-        qss = window_stylesheet(_window_qss() + self._density.qss)
+        qss = window_stylesheet(_window_qss() + self._density.qss + zoom_overlay_qss())
         if self.styleSheet() != qss:
             self.setStyleSheet(qss)
 
@@ -1161,9 +1161,8 @@ class MainWindow(QMainWindow):
             # Los seis botones de «Entrada» en una fila son buena parte del
             # ancho mínimo de la ventana; juntarlos un poco es lo que hace
             # que los dos cuadros quepan uno al lado del otro en 1280 px.
-            layout.setHorizontalSpacing(
-                min(column_spacing, self._density.group_column_spacing)
-            )
+            if not isinstance(layout.parentWidget(), ExportOptionsGroup):
+                layout.setHorizontalSpacing(min(column_spacing, self._density.group_column_spacing))
         else:
             layout.setSpacing(tight)
 
@@ -1185,13 +1184,10 @@ class MainWindow(QMainWindow):
             density.preview_min_width, density.preview_min_height
         )
         if self._measuring_layout:
-            # Antes de show(), updateGeometry no propaga el nuevo mínimo
-            # a través de los contenedores ocultos del visor.
-            padre = self.preview_scroll.parentWidget()
-            while padre is not self.content_splitter:
-                padre.layout().invalidate()
-                padre.updateGeometry()
-                padre = padre.parentWidget()
+            # Antes de show(), Qt aún no propaga el mínimo del visor.
+            panel = self.preview_scroll.parentWidget()
+            panel.layout().invalidate()
+            panel.updateGeometry()
             self.content_splitter.updateGeometry()
             self.export_options.partes_control.layout().invalidate()
             self.export_options.partes_control.updateGeometry()
@@ -1574,9 +1570,6 @@ class MainWindow(QMainWindow):
             self._on_csv_date_mode_changed
         )
 
-        tools_row = QHBoxLayout()
-        tools_row.setSpacing(8)
-        tools_row.addSpacing(group.controls_indent)
         view_menu = MultiSelectMenu(group)
         view_menu.setToolTipsVisible(True)
         self.fields_check = view_menu.addAction("Visualizar campos")
@@ -1625,19 +1618,9 @@ class MainWindow(QMainWindow):
         self.view_button = QToolButton()
         self.view_button.setText("Campos")
         configure_menu_button(self.view_button, view_menu)
-        menu_width = max(
-            button.fontMetrics().horizontalAdvance(button.text())
-            for button in (group.separation_button, self.view_button)
-        ) + 44
-        group.separation_button.setFixedWidth(menu_width)
-        self.view_button.setFixedWidth(menu_width)
-        self.view_button.setToolTip(
-            "Elegir qué campos se muestran en la vista previa."
-        )
-        # Arriba, pegado a «Separación»: los dos abren un menú y miden lo
-        # mismo, así que uno debajo del otro y en filas distintas se leían
-        # como una columna rota.
-        group.agregar_menu(self.view_button)
+        self.view_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.view_button.setToolTip("Elegir qué campos se muestran en la vista previa.")
+        layout.addWidget(self.view_button, 1, 1)
 
         self.fleet_check = QCheckBox("Verificar matrículas")
         self.fleet_check.setChecked(True)
@@ -1649,7 +1632,8 @@ class MainWindow(QMainWindow):
         # quien la apaga (una entrega de aviones que todavía no están en la
         # lista) la encuentra apagada en el siguiente arranque.
         recordar(PRINCIPAL, "verificar_matriculas", self.fleet_check)
-        tools_row.addWidget(self.fleet_check)
+        layout.addWidget(self.fleet_check, 2, 0)
+        layout.setColumnMinimumWidth(1, self.fleet_check.sizeHint().width())
         fleet_button = QPushButton("Editar flota…")
         fleet_button.setToolTip(
             "Abre la lista de matrículas de la flota. Debe estar al día con "
@@ -1663,24 +1647,9 @@ class MainWindow(QMainWindow):
         self.btn_web_reports = QPushButton("Web Reports…")
         self.btn_web_reports.setToolTip(WEB_REPORTS_TOOLTIP)
         self.btn_web_reports.clicked.connect(self._open_web_reports)
-        # Siempre en esta fila, con cualquier tamaño de ventana. Antes se
-        # escondía en las medidas compactas y pasaba al menú «Herramientas»,
-        # y en un escritorio remoto pequeño parecía que no existía.
-        # Los tres que abren otra ventana, juntos y contra el margen
-        # derecho; a la izquierda queda solo la casilla, que es lo que esta
-        # fila elige. «Editar flota…» estaba en medio, entre la casilla y el
-        # hueco elástico, así que la fila alternaba botón y opción sin que
-        # el sitio de cada uno dijera nada. Van de menos a más alcance: la
-        # lista local, la consulta y el indexado.
-        tools_row.addStretch()
-        for boton in (
-            fleet_button,
-            self.btn_web_reports,
-            self.btn_airvault,
-        ):
-            tools_row.addWidget(boton)
-        layout.addLayout(tools_row)
-        self._fleet_row = tools_row
+        layout.addWidget(fleet_button, 2, 1)
+        layout.addWidget(self.btn_web_reports, 2, 2)
+        layout.addWidget(self.btn_airvault, 2, 3)
         return group
 
     def _open_airvault(self) -> None:
@@ -1917,6 +1886,7 @@ class MainWindow(QMainWindow):
         )
         style_pdf_surface(self.preview_scroll)
         self.preview_scroll.setWidget(self.preview_label)
+        self.preview_scroll.area_cambiada.connect(self._programar_ajuste_previo)
 
         self.preview_pagination = QWidget()
         self.preview_pagination.setObjectName("previewPagination")
@@ -2001,11 +1971,6 @@ class MainWindow(QMainWindow):
             Qt.AlignmentFlag.AlignCenter,
         )
 
-        viewer_frame = QWidget()
-        viewer_frame_layout = QGridLayout(viewer_frame)
-        viewer_frame_layout.setContentsMargins(0, 0, 0, 0)
-        viewer_frame_layout.addWidget(self.preview_scroll, 0, 0)
-
         zoom_overlay = ZoomOverlay(
             (
                 "Acercar la vista previa",
@@ -2013,57 +1978,28 @@ class MainWindow(QMainWindow):
                 lambda: self._zoom_preview(1.25),
             ),
             (
-                "Ajustar la vista previa a la altura de la ventana",
+                "Ajustar la página al panel (Ctrl+0)",
                 "Ajustar página a la ventana",
-                self._fit_preview_vertical,
+                self._fit_preview,
             ),
             (
                 "Alejar la vista previa",
                 "Alejar vista previa",
                 lambda: self._zoom_preview(0.8),
             ),
-            viewer_frame,
+            self.preview_nav_bar,
         )
         self.btn_zoom_in = zoom_overlay.btn_in
         self.btn_zoom_fit = zoom_overlay.btn_fit
         self.btn_zoom_out = zoom_overlay.btn_out
         self.zoom_label = zoom_overlay.value_label
 
-        zoom_holder = QWidget(viewer_frame)
-        zoom_holder_layout = QVBoxLayout(zoom_holder)
-        zoom_holder_layout.setContentsMargins(8, 8, 8, 8)
-        zoom_holder_layout.addWidget(zoom_overlay)
-        # El recuadro de zoom flota sobre la página, así que no puede decidir
-        # cuánto mide de mínimo el panel: era él quien acababa fijando el
-        # suelo de la ventana entera. Ignorado en las dos medidas no cuenta
-        # para ese mínimo; a cambio hay que esconderlo cuando la página se
-        # queda más pequeña que él, que es lo que hace
-        # ``hide_overlay_when_tight``: recortado a medias dejaría los botones
-        # montados unos sobre otros.
-        zoom_holder.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored
-        )
-        # Abajo y centrado, el mismo sitio en las tres ventanas que llevan
-        # zoom. A media altura y pegado a la izquierda caía justo encima de
-        # la columna por la que se lee la bitácora.
-        viewer_frame_layout.addWidget(
-            zoom_holder,
-            0,
-            0,
-            Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,
-        )
-        zoom_holder.raise_()
-        keep_overlay_clear_of_scrollbars(zoom_holder, self.preview_scroll)
-        self._zoom_holder = zoom_holder
-        hide_overlay_when_tight(zoom_holder)
-
-        page_area = QWidget()
-        page_layout = QVBoxLayout(page_area)
-        page_layout.setContentsMargins(0, 0, 0, 0)
-        page_layout.setSpacing(8)
-        page_layout.addWidget(viewer_frame, stretch=1)
-        page_layout.addWidget(self.preview_nav_bar)
-        preview_layout.addWidget(page_area, stretch=1)
+        # La navegación y el zoom comparten una línea sin cubrir el PDF.
+        self._zoom_holder = zoom_overlay
+        nav_bar.addWidget(zoom_overlay, 0, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        preview_layout.setSpacing(SPACE_S)
+        preview_layout.addWidget(self.preview_scroll, 1)
+        preview_layout.addWidget(self.preview_nav_bar)
         self._update_preview_zoom_controls()
 
         self.table = ResultsTableWidget(0, 0)
@@ -2143,8 +2079,13 @@ class MainWindow(QMainWindow):
             0,
             self.content_splitter.width() - self.content_splitter.handleWidth(),
         )
-        pane = available * _PREVIEW_SHARE // (_PREVIEW_SHARE + _RESULTS_SHARE)
-        self.content_splitter.setSizes([pane, available - pane])
+        self.content_splitter.setSizes(self._anchos_paneles(available))
+
+    def _anchos_paneles(self, disponible: int) -> list[int]:
+        # En anchos intermedios, el mínimo de Salida supera media ventana.
+        # El visor y el registro siguen el mismo eje hasta el ajuste manual.
+        izquierda = self._input_group.width() if self._controls_columns == 2 else disponible // 2
+        return [izquierda, disponible - izquierda]
 
     def _build_bottom_splitter(self) -> QSplitter:
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -2239,8 +2180,7 @@ class MainWindow(QMainWindow):
         available = max(
             0, self.bottom_splitter.width() - self.bottom_splitter.handleWidth()
         )
-        half = available // 2
-        self.bottom_splitter.setSizes([half, available - half])
+        self.bottom_splitter.setSizes(self._anchos_paneles(available))
 
     def _times_pane_min_width(self) -> int:
         """Ancho de una fila completa del panel de avance, con sus márgenes."""
@@ -5370,6 +5310,12 @@ class MainWindow(QMainWindow):
         if self._torn_down or (page_number, pdf_path) != self._preview_pending:
             return  # respuesta obsoleta (el usuario ya navegó)
         if qimage is None:
+            # La página anterior nunca debe quedar bajo el número de otra
+            # cuando falla la lectura del PDF.
+            self._preview_source_pixmap = None
+            self._preview_base_image = None
+            self._show_preview_placeholder(f"No se pudo mostrar la página {page_number}.")
+            self._update_preview_zoom_controls()
             return
         self._set_preview_qimage(qimage)
 
@@ -5415,36 +5361,33 @@ class MainWindow(QMainWindow):
         self.btn_zoom_in.setEnabled(has_image and self._preview_zoom < 4.0)
         self.zoom_label.setText(f"{round(self._preview_zoom * 100)}%")
 
-    def _preview_fit_height(self) -> int:
-        """Devuelve la altura disponible para el ajuste vertical."""
-        height = self.preview_scroll.viewport().height()
-        return max(1, height - 4)
+    def _programar_ajuste_previo(self) -> None:
+        if self._preview_source_pixmap is not None and not self._torn_down:
+            self._resize_preview_timer.start()
 
     def _render_preview_pixmap(self) -> None:
-        """Escala la imagen fuente sin perder resolución para zoom o resize."""
+        """Escala desde la imagen original al cambiar el zoom o el panel."""
         source = self._preview_source_pixmap
         if source is None or source.isNull():
             return
-        target_height = max(
-            1, round(self._preview_fit_height() * self._preview_zoom)
-        )
-        pixmap = source.scaledToHeight(
-            target_height, Qt.TransformationMode.SmoothTransformation
-        )
+        pixmap = self.preview_scroll.ajustar_pagina(source, self._preview_zoom)
         self.preview_scroll.setWidgetResizable(False)
         self.preview_label.setPixmap(pixmap)
         self.preview_label.setFixedSize(pixmap.size())
         self._update_preview_zoom_controls()
 
-    def _fit_preview_vertical(self) -> None:
-        """Restablece la vista para mostrar la página completa en vertical."""
+    def _fit_preview(self) -> None:
+        """Restablece la vista para mostrar la página completa."""
         self._preview_zoom = 1.0
         self._render_preview_pixmap()
 
     def _zoom_preview(self, factor: float) -> None:
         """Aplica zoom relativo; las barras de desplazamiento permiten mover la página."""
-        self._preview_zoom = min(4.0, max(0.4, self._preview_zoom * factor))
-        self._render_preview_pixmap()
+        zoom = min(4.0, max(0.4, self._preview_zoom * factor))
+        if self._preview_source_pixmap is None or zoom == self._preview_zoom:
+            return
+        self._preview_zoom = zoom
+        self.preview_scroll.ampliar(self._render_preview_pixmap)
 
     def keyPressEvent(self, event) -> None:
         """Ctrl++ / Ctrl+- para hacer zoom sobre la vista previa."""
@@ -5462,6 +5405,7 @@ class MainWindow(QMainWindow):
 
     def _install_zoom_shortcuts(self) -> None:
         """Atajos Ctrl++ / Ctrl+- independientes del widget con foco."""
+        QShortcut(QKeySequence("Ctrl+0"), self, activated=self._fit_preview)
         for seq, factor in (
             (QKeySequence("Ctrl++"), 1.25),
             (QKeySequence("Ctrl+="), 1.25),
@@ -5488,8 +5432,7 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._update_responsive_layout()
         self._responsive_timer.start(40)
-        if self._preview_source_pixmap is not None:
-            self._resize_preview_timer.start()
+        self._programar_ajuste_previo()
 
     def _finish_resize_layout(self) -> None:
         """Equilibra una sola vez al terminar una ráfaga de redimensionado."""

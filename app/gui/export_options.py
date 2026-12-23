@@ -9,11 +9,11 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QGroupBox,
-    QHBoxLayout,
+    QGridLayout,
     QLabel,
     QSpinBox,
     QToolButton,
-    QVBoxLayout,
+    QSizePolicy,
     QWidget,
 )
 
@@ -24,6 +24,7 @@ from app.airvault.config import (
     guardar_paginas_por_batch,
 )
 from app.gui.memoria import SALIDA, recordar
+from app.gui.tokens import SPACE_S, SPACE_XS
 from app.gui.widgets import (
     MultiSelectMenu,
     SpinBoxWithButtons,
@@ -50,18 +51,11 @@ class ExportOptionsGroup(QGroupBox):
         # Una sola lectura del archivo portable para todas las
         # preferencias del cuadro: se abre una vez al construirlo.
         self._preferencias = AirVaultConfig.load(self._ruta_preferencias)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 5, 8, 5)
-        layout.setSpacing(4)
-
-        main_row = QHBoxLayout()
-        main_row.setSpacing(8)
-        # La etiqueta describe la propiedad y el desplegable contiene el
-        # valor. «PDF: Un solo PDF» repetía el sustantivo sin aclarar qué se
-        # estaba eligiendo.
-        pdf_label = QLabel("Formato:")
-        main_row.addWidget(pdf_label)
-        self.controls_indent = pdf_label.sizeHint().width() + main_row.spacing()
+        grid = QGridLayout(self)
+        grid.setContentsMargins(SPACE_S, 5, SPACE_S, 5)
+        grid.setHorizontalSpacing(SPACE_S)
+        grid.setVerticalSpacing(SPACE_XS)
+        grid.addWidget(QLabel("Formato:"), 0, 0)
         self.output_mode_combo = QComboBox()
         self.output_mode_combo.addItem("Un solo PDF", True)
         self.output_mode_combo.addItem("Varios PDF", False)
@@ -76,10 +70,8 @@ class ExportOptionsGroup(QGroupBox):
         # porque reponer no es elegir y no tiene que mover la fila de abajo
         # dos veces; al final del constructor se ajusta una sola vez.
         recordar(SALIDA, "formato", self.output_mode_combo)
-        main_row.addWidget(self.output_mode_combo, 1)
-
-        main_row.addSpacing(8)
-        main_row.addWidget(QLabel("Fecha:"))
+        grid.addWidget(self.output_mode_combo, 0, 1)
+        grid.addWidget(QLabel("Fecha:"), 0, 2)
         self.csv_date_mode_combo = QComboBox()
         # «Fin de mes» va primero porque es lo que se elige casi siempre: es
         # la fecha con la que se indexa, y el día exacto solo hace falta
@@ -116,14 +108,8 @@ class ExportOptionsGroup(QGroupBox):
         self.csv_date_mode_combo.currentIndexChanged.connect(
             self._guardar_csv_date_mode
         )
-        main_row.addWidget(self.csv_date_mode_combo, 1)
-        layout.addLayout(main_row)
+        grid.addWidget(self.csv_date_mode_combo, 0, 3)
 
-        detail_row = QHBoxLayout()
-        detail_row.setSpacing(8)
-        if not compact:
-            detail_row.addSpacing(self.controls_indent)
-        self._detail_row = detail_row
         self.separation_menu = MultiSelectMenu(self)
         self.matricula_check = self._checkable_action(
             "separar_matricula",
@@ -151,12 +137,6 @@ class ExportOptionsGroup(QGroupBox):
             "Elegir cómo se separan los PDF y qué apartados adicionales salen."
         )
         configure_menu_button(self.separation_button, self.separation_menu)
-        detail_row.addWidget(self.separation_button)
-
-        # Las opciones de division forman un bloque contra el margen derecho,
-        # alineado con los botones de accion de la fila inferior.
-        if not compact:
-            detail_row.addStretch(1)
         self.partes_check = QCheckBox("Dividir cada")
         self.partes_check.setToolTip(
             "Reparte el PDF único en varias partes sin cortar secciones."
@@ -165,7 +145,6 @@ class ExportOptionsGroup(QGroupBox):
         # enciende no, así que una entrega repartida volvía entera en el
         # siguiente arranque con el número de partes todavía escrito.
         recordar(SALIDA, "dividir", self.partes_check)
-        detail_row.addWidget(self.partes_check)
         self.partes_spin = QSpinBox()
         self.partes_spin.setRange(10, 5000)
         self.partes_spin.setSingleStep(50)
@@ -182,26 +161,34 @@ class ExportOptionsGroup(QGroupBox):
             )
         )
         self.partes_control = SpinBoxWithButtons(self.partes_spin)
-        detail_row.addWidget(self.partes_control)
         if compact:
-            main_row.addLayout(detail_row)
+            # En el visor CSV la tabla necesita el alto de las otras filas.
+            grid.setColumnStretch(1, 1)
+            grid.setColumnStretch(3, 1)
+            grid.addWidget(self.separation_button, 0, 4)
+            grid.addWidget(self.partes_check, 0, 5)
+            grid.addWidget(self.partes_control, 0, 6)
         else:
-            layout.addLayout(detail_row)
+            # El mismo eje para fecha, tamaño de las partes y destino.
+            # Qt reserva sitio para un icono y hasta catorce caracteres
+            # anchos aunque las opciones sean cortas y solo lleven texto.
+            for combo in (self.output_mode_combo, self.csv_date_mode_combo):
+                # El subcontrol de la flecha ya reserva su propio ancho.
+                combo.setStyleSheet(f"QComboBox {{ padding-right: {SPACE_XS}px; }}")
+                combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                ancho = max(combo.fontMetrics().horizontalAdvance(combo.itemText(i))
+                            for i in range(combo.count()))
+                combo.setMinimumWidth(ancho + 44)
+            for columna in range(4):
+                grid.setColumnStretch(columna, 1)
+            self.separation_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            grid.addWidget(self.separation_button, 1, 0)
+            grid.addWidget(self.partes_check, 1, 2)
+            grid.addWidget(self.partes_control, 1, 3)
 
         self.output_mode_combo.currentIndexChanged.connect(self._sync_parts)
         self.partes_check.toggled.connect(self._sync_parts)
         self._sync_parts()
-
-    def agregar_menu(self, boton: QToolButton) -> None:
-        """Suma otro desplegable a la fila en la que ya va «Separación».
-
-        Los botones con menú son la misma clase de control y llevan el mismo
-        ancho, así que se leen como un juego. Repartidos en dos filas, y
-        encima uno justo debajo del otro, parecían una columna partida por
-        la mitad en vez de dos controles hermanos.
-        """
-        fila = self._detail_row
-        fila.insertWidget(fila.indexOf(self.separation_button) + 1, boton)
 
     def _checkable_action(
         self, opcion: str, text: str, tooltip: str, checked: bool = False

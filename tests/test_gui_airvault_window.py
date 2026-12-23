@@ -2106,9 +2106,9 @@ def test_las_acciones_quedan_compactas_sin_panel_avanzado(app):
 
     principal = MainWindow()
     try:
-        fila = principal._fleet_row
-        widgets = [fila.itemAt(i).widget() for i in range(fila.count())]
-        assert principal.btn_airvault in widgets
+        grid = principal.export_options.layout()
+        assert grid.itemAtPosition(2, 3).widget() is principal.btn_airvault
+        assert grid.itemAtPosition(2, 2).widget() is principal.btn_web_reports
         assert isinstance(principal.btn_automatico, QToolButton)
         assert principal.btn_automatico.menu() is principal.menu_automatizacion
         for desplegable in (

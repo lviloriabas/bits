@@ -388,7 +388,9 @@ def test_desplegable_pinta_el_fondo_de_la_fila_seleccionada(app_con_tema, nombre
         combo.close()
 
 
-def test_flechas_del_editor_conservan_navegacion_y_posicion(app_con_tema, monkeypatch, tmp_path):
+def test_flechas_del_editor_conservan_navegacion_y_posicion(app_con_tema, tmp_path):
+    import pymupdf
+
     from app.gui.editor_window import EditorWindow
 
     editor = EditorWindow()
@@ -403,11 +405,12 @@ def test_flechas_del_editor_conservan_navegacion_y_posicion(app_con_tema, monkey
         for boton in (anterior, siguiente):
             assert boton.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
             assert boton.accessibleName() == boton.defaultAction().text()
-        editor._pdf_path = tmp_path / "documento.pdf"
-        editor._total_pages = 2
-        editor._current_page = 1
-        monkeypatch.setattr(editor, "_render_current_page", editor._update_nav_state)
-        editor._update_nav_state()
+        archivo = tmp_path / "documento.pdf"
+        with pymupdf.open() as pdf:
+            pdf.new_page(width=200, height=300)
+            pdf.new_page(width=200, height=300)
+            pdf.save(archivo)
+        editor._mostrar_pagina(archivo, 1, 2)
         assert not anterior.isEnabled()
         QTest.mouseClick(siguiente, Qt.MouseButton.LeftButton)
         assert editor._current_page == 2

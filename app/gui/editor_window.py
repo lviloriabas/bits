@@ -30,6 +30,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QShortcut,
+    QTransform,
 )
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -39,14 +40,12 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
-    QGridLayout,
     QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
-    QSizePolicy,
     QSplitter,
     QToolBar,
     QToolButton,
@@ -57,12 +56,10 @@ from PySide6.QtWidgets import (
 from app.branding import APPLICATION_DISPLAY_NAME
 from app.gui.responsive import density_for, fit_to_screen
 from app.gui.theme import gestor_tema
-from app.gui.tokens import FONT_CAPTION_PT, SPACE_S, paleta
+from app.gui.tokens import FONT_CAPTION_PT, SPACE_S, SPACE_XS, paleta
 from app.gui.widgets import (
     ZoomOverlay,
     data_table_qss,
-    hide_overlay_when_tight,
-    keep_overlay_clear_of_scrollbars,
     pintar_del_tema,
     window_stylesheet,
     zoom_overlay_qss,
@@ -247,6 +244,12 @@ class ResizableRectItem(QGraphicsRectItem):
 class ZoomableGraphicsView(QGraphicsView):
     """QGraphicsView con zoom por Ctrl + rueda del ratón."""
 
+    area_cambiada = Signal()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.area_cambiada.emit()
+
     def __init__(self, scene, parent=None) -> None:
         super().__init__(scene, parent)
         self._zoom_callback = None
@@ -258,7 +261,13 @@ class ZoomableGraphicsView(QGraphicsView):
         if (event.modifiers() & Qt.KeyboardModifier.ControlModifier
                 and self._zoom_callback is not None):
             delta = event.angleDelta().y()
-            self._zoom_callback(1.25 if delta > 0 else 0.8)
+            if delta:
+                anterior = self.transformationAnchor()
+                self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+                try:
+                    self._zoom_callback(1.25 if delta > 0 else 0.8)
+                finally:
+                    self.setTransformationAnchor(anterior)
             event.accept()
             return
         super().wheelEvent(event)
@@ -443,53 +452,29 @@ class EditorWindow(QMainWindow):
         self.scene = EditorScene(self)
         self.view = ZoomableGraphicsView(self.scene)
         self.view.set_zoom_callback(self._zoom_editor)
+        self.view.area_cambiada.connect(self._ajustar_escala)
         self.view.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.view.setRenderHints(QPainter.RenderHint.Antialiasing)
         self.view.setMinimumWidth(self._density.editor_view_min_width)
-        view_container = QWidget()
-        view_layout = QGridLayout(view_container)
-        view_layout.setContentsMargins(0, 0, 0, 0)
-        view_layout.addWidget(self.view, 0, 0)
-
-        # La misma píldora que la vista previa y el visor de PDF: el editor
-        # tenía una copia a mano que además la ponía en otra esquina, así que
-        # el mismo control estaba en tres sitios distintos según la ventana.
+        toolbar.addSeparator()
         zoom_overlay = ZoomOverlay(
             ("Acercar el lienzo", "Acercar lienzo", lambda: self._zoom_editor(1.25)),
             (
-                "Ajustar la página a la ventana",
+                "Ajustar la página al panel (Ctrl+0)",
                 "Ajustar página a la ventana",
                 self._fit_editor,
             ),
             ("Alejar el lienzo", "Alejar lienzo", lambda: self._zoom_editor(0.8)),
-            view_container,
+            toolbar,
         )
         self.btn_zoom_in = zoom_overlay.btn_in
         self.btn_zoom_fit = zoom_overlay.btn_fit
         self.btn_zoom_out = zoom_overlay.btn_out
         self.zoom_label = zoom_overlay.value_label
 
-        zoom_holder = QWidget(view_container)
-        zoom_holder_layout = QVBoxLayout(zoom_holder)
-        zoom_holder_layout.setContentsMargins(8, 8, 8, 8)
-        zoom_holder_layout.addWidget(zoom_overlay)
-        # El recuadro de zoom flota sobre la página: ni decide el mínimo
-        # del panel ni se dibuja a medias. Ver ``hide_overlay_when_tight``.
-        zoom_holder.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored
-        )
-        view_layout.addWidget(
-            zoom_holder,
-            0,
-            0,
-            Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,
-        )
-        zoom_holder.raise_()
-        keep_overlay_clear_of_scrollbars(zoom_holder, self.view)
-        hide_overlay_when_tight(zoom_holder)
+        toolbar.addWidget(zoom_overlay)
         self._update_zoom_editor_controls()
-
-        splitter.addWidget(view_container)
+        splitter.addWidget(self.view)
 
         panel = QWidget()
         layout = QVBoxLayout(panel)
@@ -605,49 +590,59 @@ class EditorWindow(QMainWindow):
         if not path:
             return
         try:
-            self._pdf_path = Path(path)
-            self._current_page = 1
-            self._total_pages = self._count_pages(self._pdf_path)
-            self._render_current_page()
-            logger.info(f"PDF abierto: {path} ({self._total_pages} páginas)")
-        except Exception as exc:  # noqa: BLE001
+            total = self._count_pages(Path(path))
+        except Exception:  # noqa: BLE001
             logger.exception("No se pudo abrir el PDF")
             QMessageBox.critical(self, "Abrir PDF", "No se pudo abrir el PDF. Revise el archivo.")
-            self._pdf_path = None
-
-    def _render_current_page(self) -> None:
-        if self._pdf_path is None:
             return
+        self._mostrar_pagina(Path(path), 1, total)
+
+    def _mostrar_pagina(self, ruta: Path, numero: int, total: int) -> None:
+        """Cambia la referencia y el número solo cuando hay una imagen válida."""
         try:
             from app.vision.pdf_loader import render_page
             import cv2
 
-            image = render_page(self._pdf_path, self._current_page, dpi=150)
+            image = render_page(ruta, numero, dpi=150)
             rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
             h, w, ch = rgb.shape
-            self._image_size = (w, h)
 
             pixmap = QPixmap.fromImage(
                 QImage(rgb.data, w, h, ch * w,
                        QImage.Format.Format_RGB888).copy()
             )
+        except Exception:  # noqa: BLE001
+            logger.exception("No se pudo mostrar la página")
+            QMessageBox.critical(self, "Vista previa", f"No se pudo mostrar la página {numero}.")
+            return
+
+        if self._pdf_path != ruta:
             self.scene.clear()
             self._items.clear()
-            self.field_list.clear()
-            self.scene.addItem(QGraphicsPixmapItem(pixmap))
-            self.scene.setSceneRect(QRectF(0, 0, w, h))
-            self.view.fitInView(self.scene.sceneRect(),
-                                Qt.AspectRatioMode.KeepAspectRatio)
+            self._fondo = self.scene.addPixmap(pixmap)
             self._editor_zoom = 1.0
-            self._update_zoom_editor_controls()
-            self.page_label.setText(
-                f"Página {self._current_page} de {self._total_pages}"
-            )
             self._rebuild_field_list()
-            self._update_nav_state()
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("No se pudo mostrar la página")
-            QMessageBox.critical(self, "Vista previa", "No se pudo mostrar la página. Vuelva a abrir el PDF.")
+        else:
+            # La plantilla se aplica a todo el libro. Al pasar de hoja se
+            # conserva la posición relativa de cada campo y su selección.
+            self._fondo.setPixmap(pixmap)
+            if self._image_size != (w, h):
+                anterior_w, anterior_h = self._image_size
+                cambio = QTransform.fromScale(w / anterior_w, h / anterior_h)
+                for item in self._items.values():
+                    rect = cambio.mapRect(item.mapRectToScene(item.rect()))
+                    item.setPos(0, 0)
+                    item.setRect(rect)
+                    item._update_label()
+        self._pdf_path = ruta
+        self._current_page = numero
+        self._total_pages = total
+        self._image_size = (w, h)
+        self.scene.setSceneRect(QRectF(0, 0, w, h))
+        self._ajustar_escala()
+        self._update_zoom_editor_controls()
+        self.page_label.setText(f"Página {numero} de {total}")
+        self._update_nav_state()
 
     def _update_nav_state(self) -> None:
         """Habilita/deshabilita las flechas según la página actual."""
@@ -667,14 +662,22 @@ class EditorWindow(QMainWindow):
         self.btn_zoom_out.setEnabled(has_image and self._editor_zoom > 0.4)
         self.zoom_label.setText(f"{round(self._editor_zoom * 100)}%")
 
+    def _ajustar_escala(self) -> None:
+        if self._pdf_path is None:
+            return
+        w, h = self._image_size
+        area = self.view.maximumViewportSize()
+        escala = min(max(1, area.width() - 2 * SPACE_XS) / w,
+                     max(1, area.height() - 2 * SPACE_XS) / h) * self._editor_zoom
+        self.view.setTransform(QTransform.fromScale(escala, escala))
+
     def _zoom_editor(self, factor: float) -> None:
         """Aplica zoom relativo alrededor del centro del lienzo."""
         new_zoom = min(4.0, max(0.4, self._editor_zoom * factor))
-        if new_zoom == self._editor_zoom:
+        if self._pdf_path is None or new_zoom == self._editor_zoom:
             return
-        self.view.scale(new_zoom / self._editor_zoom,
-                        new_zoom / self._editor_zoom)
         self._editor_zoom = new_zoom
+        self._ajustar_escala()
         self._update_zoom_editor_controls()
 
     def keyPressEvent(self, event) -> None:
@@ -693,6 +696,7 @@ class EditorWindow(QMainWindow):
 
     def _install_zoom_shortcuts(self) -> None:
         """Atajos Ctrl++ / Ctrl+- independientes del widget con foco."""
+        QShortcut(QKeySequence("Ctrl+0"), self, activated=self._fit_editor)
         for seq, factor in (
             (QKeySequence("Ctrl++"), 1.25),
             (QKeySequence("Ctrl+="), 1.25),
@@ -705,24 +709,23 @@ class EditorWindow(QMainWindow):
         """Ajusta la página completa a la ventana."""
         if self._pdf_path is None or self._image_size == (0, 0):
             return
-        self.view.fitInView(self.scene.sceneRect(),
-                            Qt.AspectRatioMode.KeepAspectRatio)
         self._editor_zoom = 1.0
+        self._ajustar_escala()
         self._update_zoom_editor_controls()
 
     def _prev_page(self) -> None:
         if self._pdf_path and self._current_page > 1:
-            self._current_page -= 1
-            self._render_current_page()
+            self._mostrar_pagina(self._pdf_path, self._current_page - 1, self._total_pages)
 
     def _next_page(self) -> None:
         if self._pdf_path and self._current_page < self._total_pages:
-            self._current_page += 1
-            self._render_current_page()
+            self._mostrar_pagina(self._pdf_path, self._current_page + 1, self._total_pages)
 
     # ── Asignación de campos ────────────────────────────────────────────
 
     def _add_field_rect(self, rect: QRectF) -> None:
+        if self._pdf_path is None:
+            return
         if self._selected_id is None:
             self._selected_id = self._first_unplaced()
             if self._selected_id is None:
@@ -737,6 +740,7 @@ class EditorWindow(QMainWindow):
         field_id = self._selected_id
         existing = self._items.get(field_id)
         if existing is not None:
+            existing.setPos(0, 0)
             existing.setRect(rect)
             existing._update_label()
             logger.info(f"Campo reposicionado: {field_id}")

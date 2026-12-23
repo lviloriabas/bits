@@ -5,7 +5,7 @@ from PySide6.QtGui import QIcon, QImage, QKeySequence, QPainter, QPalette, QPixm
 from PySide6.QtWidgets import (
     QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QProgressBar, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
-    QVBoxLayout, QWidget,
+    QVBoxLayout,
 )
 
 from app.airvault.correcciones import SeleccionCopias
@@ -13,8 +13,7 @@ from app.gui.responsive import fit_to_screen
 from app.gui.theme import gestor_tema
 from app.gui.tokens import SPACE_M, SPACE_S, on_accent_text, paleta
 from app.gui.widgets import (
-    TABLE_RADIUS, ZoomableScrollArea, ZoomOverlay, hide_overlay_when_tight,
-    keep_overlay_clear_of_scrollbars, style_pdf_surface, window_stylesheet,
+    TABLE_RADIUS, ZoomableScrollArea, ZoomOverlay, style_pdf_surface, window_stylesheet,
     zoom_overlay_qss,
 )
 
@@ -167,7 +166,9 @@ class RevisionCopiasDialog(QDialog):
         detalle.setSpacing(SPACE_S)
         self.datos_copia = QLabel()
         self.datos_copia.setWordWrap(True)
-        detalle.addWidget(self.datos_copia)
+        cabecera = QHBoxLayout()
+        cabecera.addWidget(self.datos_copia, 1)
+        detalle.addLayout(cabecera)
         self.visor = ZoomableScrollArea()
         self.visor.setObjectName("visorCopia")
         self.visor.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -179,26 +180,14 @@ class RevisionCopiasDialog(QDialog):
         self.visor.setWidget(self.imagen)
         style_pdf_surface(self.visor)
         self.visor.viewport().installEventFilter(self)
-        panel = QWidget()
-        capa = QGridLayout(panel)
-        capa.setContentsMargins(0, 0, 0, 0)
-        capa.addWidget(self.visor, 0, 0)
         self.zoom = ZoomOverlay(
             ("Acercar la copia", "Acercar la copia", lambda: self._ampliar(1.25)),
             ("Ajustar la copia al visor", "Ajustar la copia al visor", self._ajustar_zoom),
             ("Alejar la copia", "Alejar la copia", lambda: self._ampliar(0.8)),
-            panel,
+            self,
         )
-        soporte_zoom = QWidget(panel)
-        fila_zoom = QHBoxLayout(soporte_zoom)
-        fila_zoom.setContentsMargins(*([SPACE_S] * 4))
-        fila_zoom.addWidget(self.zoom)
-        soporte_zoom.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        capa.addWidget(soporte_zoom, 0, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter)
-        soporte_zoom.raise_()
-        keep_overlay_clear_of_scrollbars(soporte_zoom, self.visor)
-        hide_overlay_when_tight(soporte_zoom)
-        detalle.addWidget(panel, 1)
+        cabecera.addWidget(self.zoom)
+        detalle.addWidget(self.visor, 1)
         contenido.addLayout(detalle, 1)
         layout.addLayout(contenido, 1)
         botones = QHBoxLayout()
@@ -419,8 +408,10 @@ class RevisionCopiasDialog(QDialog):
         self.imagen.update()
 
     def _ampliar(self, factor):
+        if self.imagen.imagen.isNull():
+            return
         self._zoom = max(0.5, min(4.0, self._zoom * factor))
-        self._pintar_imagen()
+        self.visor.ampliar(self._pintar_imagen)
         self._actualizar_zoom()
 
     def _ajustar_zoom(self):

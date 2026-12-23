@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -257,13 +257,7 @@ def scrollbars_qss(scope: str) -> str:
 
 
 def zoom_overlay_qss() -> str:
-    """El recuadro flotante de zoom, en los tonos del tema puesto ahora.
-
-    El mismo bloque en la vista previa de la ventana principal y en el visor
-    de PDF del visor de CSV. Vive aqui para que los dos no puedan separarse;
-    cada ventana lo anade al final de su hoja, despues de sus reglas de panel,
-    para ganar a las que tienen la misma especificidad.
-    """
+    """Controles de zoom compactos para las barras de navegación."""
     c = paleta()
     return f"""
 #zoomOverlay {{
@@ -279,10 +273,10 @@ def zoom_overlay_qss() -> str:
     font-weight: {WEIGHT_STRONG};
 }}
 #zoomOverlay QToolButton#zoomControl {{
-    min-width: 28px;
-    max-width: 28px;
-    min-height: 28px;
-    max-height: 28px;
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
     padding: 0;
     border: 1px solid transparent;
     border-radius: {RADIUS_CONTROL}px;
@@ -300,7 +294,7 @@ def zoom_overlay_qss() -> str:
     background-color: {c.CARD_BG};
 }}
 #zoomOverlay QLabel#zoomValue {{
-    min-width: 40px;
+    min-width: 34px;
     padding: 0 2px;
     color: {c.TEXT};
     font-size: {FONT_CAPTION_PT}pt;
@@ -1550,28 +1544,14 @@ def load_icon(name: str, color: QColor | str | None = None) -> QIcon:
 
 
 class ZoomOverlay(QFrame):
-    """Píldora de zoom que flota sobre la página.
-
-    La comparten la vista previa de la ventana principal, el visor de PDF del
-    visor de CSV y el lienzo del editor de plantillas: es el mismo control,
-    con los mismos tamaños y el mismo orden. Cada ventana aporta únicamente
-    los textos de sus acciones, que hablan de la vista previa, de la página o
-    del lienzo según dónde esté.
-
-    Va tumbada y no de pie. De pie ocupaba una columna a media altura, que es
-    justo por donde se lee un escaneo vertical, y su alto marcaba el mínimo
-    del panel; tumbada se apoya en el borde de abajo, donde no tapa texto, y
-    pide ancho, que es lo que sobra. El «Zoom» que la encabezaba se cae con
-    el cambio: el porcentaje ya dice de qué va, y en horizontal era una
-    palabra más entre el borde y el primer botón.
-    """
+    """Botones de zoom y porcentaje, fuera de la superficie del documento."""
 
     def __init__(self, zoom_in, fit, zoom_out, parent: QWidget | None = None) -> None:
         """Cada acción es ``(tooltip, nombre accesible, función)``."""
         super().__init__(parent)
         self.setObjectName("zoomOverlay")
         panel = QHBoxLayout(self)
-        panel.setContentsMargins(6, 5, 6, 5)
+        panel.setContentsMargins(2, 1, 2, 1)
         panel.setSpacing(2)
 
         # De menor a mayor, como cualquier control tumbado: alejar a la
@@ -1605,7 +1585,7 @@ class ZoomOverlay(QFrame):
         button.setObjectName("zoomControl")
         button.setIcon(load_zoom_icon(icon))
         button.setIconSize(QSize(14, 14))
-        button.setFixedSize(28, 28)
+        button.setFixedSize(24, 24)
         button.setToolTip(tooltip)
         button.setAccessibleName(accessible)
         button.clicked.connect(slot)
@@ -1723,20 +1703,58 @@ def keep_overlay_clear_of_scrollbars(holder: QWidget, panel: QWidget) -> None:
 
 
 class ZoomableScrollArea(QScrollArea):
-    """QScrollArea con zoom por Ctrl + rueda del ratón."""
+    """El zoom conserva la zona que se está leyendo."""
+
+    area_cambiada = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._zoom_callback = None
+        self._punto_rueda = None
 
     def set_zoom_callback(self, callback) -> None:
         self._zoom_callback = callback
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.area_cambiada.emit()
+
+    def ajustar_pagina(self, origen, zoom: float):
+        # Medir sin las barras opcionales evita que la escala dependa de
+        # si la página anterior estaba ampliada o de la orientación del PDF.
+        espacio = self.maximumViewportSize() - QSize(2 * SPACE_XS, 2 * SPACE_XS)
+        base = espacio.expandedTo(QSize(1, 1))
+        destino = (base * zoom).expandedTo(QSize(1, 1))
+        return origen.scaled(destino, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+
+    def ampliar(self, pintar) -> None:
+        """Ancla la rueda al puntero y los botones al centro del panel."""
+        imagen = self.widget()
+        vista = self.viewport()
+        punto = self._punto_rueda
+        if punto is None or not imagen.geometry().contains(punto):
+            punto = vista.rect().center()
+        local = imagen.mapFrom(vista, punto)
+        antes = imagen.size().expandedTo(QSize(1, 1))
+        pintar()
+        self.horizontalScrollBar().setValue(
+            round(local.x() * imagen.width() / antes.width()) - punto.x()
+        )
+        self.verticalScrollBar().setValue(
+            round(local.y() * imagen.height() / antes.height()) - punto.y()
+        )
 
     def wheelEvent(self, event) -> None:
         if (event.modifiers() & Qt.KeyboardModifier.ControlModifier
                 and self._zoom_callback is not None):
             delta = event.angleDelta().y()
-            self._zoom_callback(1.25 if delta > 0 else 0.8)
+            if delta:
+                self._punto_rueda = event.position().toPoint()
+                try:
+                    self._zoom_callback(1.25 if delta > 0 else 0.8)
+                finally:
+                    self._punto_rueda = None
             event.accept()
             return
         super().wheelEvent(event)

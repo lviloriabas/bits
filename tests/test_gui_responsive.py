@@ -428,10 +428,8 @@ def test_los_controles_vecinos_comparten_alto_y_ancho():
                 ventana.input_actions_button.width()
                 == ventana.template_actions_button.width()
             )
-            assert (
-                salidas.separation_button.width()
-                == ventana.view_button.width()
-            )
+            # La rejilla reparte también los píxeles impares.
+            assert abs(salidas.separation_button.width() - ventana.view_button.width()) <= 1
             assert ventana._input_group.height() == ventana._options_group.height()
             assert abs(
                 ventana._input_group.width() - ventana._options_group.width()

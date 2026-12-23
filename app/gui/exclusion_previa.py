@@ -89,13 +89,17 @@ class PreviaExclusion(QGroupBox):
         self._controles()
 
     def _controles(self):
-        for boton in (self.zoom.btn_in, self.zoom.btn_out, self.zoom.btn_fit):
-            boton.setEnabled(self._ruta is not None and self._pixmap is not None)
+        disponible = self._ruta is not None and self._pixmap is not None
+        self.zoom.btn_in.setEnabled(disponible and self._zoom < 8.0)
+        self.zoom.btn_out.setEnabled(disponible and self._zoom > 0.5)
+        self.zoom.btn_fit.setEnabled(disponible)
         self.zoom.value_label.setText(f"{self._zoom:.0%}")
 
     def _acercar(self, factor):
+        if self._pixmap is None:
+            return
         self._zoom = max(0.5, min(8.0, self._zoom * factor))
-        self._pintar()
+        self.scroll.ampliar(self._pintar)
 
     def _ajustar(self):
         self._zoom = 1.0
@@ -104,7 +108,7 @@ class PreviaExclusion(QGroupBox):
     def _pintar(self):
         if self._ruta is None:
             return
-        espacio = self.scroll.viewport().size()
+        espacio = self.scroll.maximumViewportSize()
         if self._page_size is not None and self._pixmap is not None:
             ancho, alto = self._page_size
             escala = min(max(80, espacio.width() - 8) / ancho,

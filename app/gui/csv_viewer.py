@@ -12,7 +12,6 @@ from typing import Iterable, Sequence
 
 from loguru import logger
 from PySide6.QtCore import (
-    QEvent,
     QObject,
     QRectF,
     QSize,
@@ -105,8 +104,6 @@ from app.gui.widgets import (
     ZoomOverlay,
     al_cambiar_tema,
     data_table_qss,
-    hide_overlay_when_tight,
-    keep_overlay_clear_of_scrollbars,
     load_icon,
     pane_status_colors,
     pintar_del_tema,
@@ -1070,47 +1067,23 @@ class EmbeddedPdfViewer(QFrame):
         self.image.setWordWrap(True)
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll.setWidget(self.image)
-        self.scroll.viewport().installEventFilter(self)
+        self.scroll.area_cambiada.connect(self._schedule_refresh)
 
-        viewer_frame = QWidget()
-        viewer_frame_layout = QGridLayout(viewer_frame)
-        viewer_frame_layout.setContentsMargins(0, 0, 0, 0)
-        viewer_frame_layout.addWidget(self.scroll, 0, 0)
-
+        layout.addWidget(self.scroll, 1)
         zoom_overlay = ZoomOverlay(
             ("Acercar la página", "Acercar la página", lambda: self._zoom_by(1.25)),
             (
-                "Ajustar la página al panel",
+                "Ajustar la página al panel (Ctrl+0)",
                 "Ajustar la página al panel",
                 self.fit_page,
             ),
             ("Alejar la página", "Alejar la página", lambda: self._zoom_by(0.8)),
-            viewer_frame,
+            self,
         )
         self.btn_zoom_in = zoom_overlay.btn_in
         self.btn_zoom_fit = zoom_overlay.btn_fit
         self.btn_zoom_out = zoom_overlay.btn_out
         self.zoom_label = zoom_overlay.value_label
-
-        zoom_holder = QWidget(viewer_frame)
-        zoom_holder_layout = QVBoxLayout(zoom_holder)
-        zoom_holder_layout.setContentsMargins(8, 8, 8, 8)
-        zoom_holder_layout.addWidget(zoom_overlay)
-        # El recuadro de zoom flota sobre la página: ni decide el mínimo
-        # del panel ni se dibuja a medias. Ver ``hide_overlay_when_tight``.
-        zoom_holder.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored
-        )
-        viewer_frame_layout.addWidget(
-            zoom_holder,
-            0,
-            0,
-            Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,
-        )
-        zoom_holder.raise_()
-        keep_overlay_clear_of_scrollbars(zoom_holder, self.scroll)
-        hide_overlay_when_tight(zoom_holder)
-        layout.addWidget(viewer_frame, 1)
 
         self.pagination = QWidget()
         controls = QHBoxLayout(self.pagination)
@@ -1147,9 +1120,10 @@ class EmbeddedPdfViewer(QFrame):
         nav_bar = QWidget()
         nav_bar_layout = QGridLayout(nav_bar)
         nav_bar_layout.setContentsMargins(0, 0, 0, 0)
-        nav_bar_layout.addWidget(
-            self.pagination, 0, 0, Qt.AlignmentFlag.AlignCenter
-        )
+        nav_bar_layout.setColumnStretch(0, 1)
+        nav_bar_layout.setColumnStretch(2, 1)
+        nav_bar_layout.addWidget(self.pagination, 0, 1, Qt.AlignmentFlag.AlignCenter)
+        nav_bar_layout.addWidget(zoom_overlay, 0, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(nav_bar)
 
         self._update_source_status()
@@ -1181,6 +1155,7 @@ class EmbeddedPdfViewer(QFrame):
         self._page = 1
         self._total = 0
         self._global_index = 0
+        self._zoom = 1.0
         self._base_image = None
         self._source = None
         self._page_counts = {}
@@ -1472,32 +1447,12 @@ class EmbeddedPdfViewer(QFrame):
             self.pdf_combo.setCurrentIndex(index)
             self.pdf_combo.blockSignals(False)
 
-    def _fit_scale(self) -> float:
-        """Factor que hace caber la página completa en el panel."""
-        source = self._source
-        if source is None or source.isNull():
-            return 1.0
-        viewport = self.scroll.viewport().size()
-        return max(
-            0.05,
-            min(
-                max(1, viewport.width() - 12) / source.width(),
-                max(1, viewport.height() - 12) / source.height(),
-            ),
-        )
-
     def _render_page(self) -> None:
         """Escala la página al panel sin volver a rasterizar el PDF."""
         source = self._source
         if source is None or source.isNull():
             return
-        scale = self._fit_scale() * self._zoom
-        pixmap = source.scaled(
-            max(1, round(source.width() * scale)),
-            max(1, round(source.height() * scale)),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+        pixmap = self.scroll.ajustar_pagina(source, self._zoom)
         # El widget debe dedicar todo su rectángulo al pixmap. Un padding de
         # estilo reduce ``contentsRect`` después de fijar este mismo tamaño y
         # Qt termina ocultando los bordes de la bitácora.
@@ -1530,33 +1485,8 @@ class EmbeddedPdfViewer(QFrame):
         zoom = min(_MAX_ZOOM, max(_MIN_ZOOM, self._zoom * factor))
         if self._source is None or zoom == self._zoom:
             return
-        viewport = self.scroll.viewport()
-        center = viewport.rect().center()
-        anchor = self.image.mapFrom(viewport, center)
-        size = self.image.size()
         self._zoom = zoom
-        self._render_page()
-        # Conserva el punto que se estaba mirando al pasar de una imagen
-        # centrada por Qt a una imagen con rango de desplazamiento.
-        self.scroll.horizontalScrollBar().setValue(
-            round(anchor.x() * self.image.width() / size.width()) - center.x()
-        )
-        self.scroll.verticalScrollBar().setValue(
-            round(anchor.y() * self.image.height() / size.height()) - center.y()
-        )
-
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - API Qt
-        """Reajusta la página ante cualquier cambio del área visible.
-
-        El panel también cambia de tamaño sin que lo haga la ventana: basta
-        con que el indicador de origen pase de una línea a dos.
-        """
-        if (
-            watched is self.scroll.viewport()
-            and event.type() == QEvent.Type.Resize
-        ):
-            self._schedule_refresh()
-        return super().eventFilter(watched, event)
+        self.scroll.ampliar(self._render_page)
 
     def _schedule_refresh(self) -> None:
         if self._refresh_pending:
@@ -1777,6 +1707,7 @@ class CsvViewerWindow(QMainWindow):
         Las dos vistas enseñan una página de bitácora dentro del mismo
         recuadro; el teclado que la acerca tiene que ser el mismo.
         """
+        QShortcut(QKeySequence("Ctrl+0"), self, activated=self.pdf_viewer.fit_page)
         for secuencia, factor in (
             (QKeySequence("Ctrl++"), 1.25),
             (QKeySequence("Ctrl+="), 1.25),
