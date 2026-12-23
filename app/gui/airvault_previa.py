@@ -33,7 +33,6 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -56,7 +55,10 @@ from app.gui.table_sort import ColumnSortController
 from app.gui.theme import gestor_tema
 from app.gui.tokens import SPACE_S, paleta
 from app.gui.widgets import (
+    VentanaDeTrabajo,
+    mostrar_ventana,
     ElidedLabel,
+    boton_busqueda,
     align_vertical_scrollbar_to_header,
     data_table_qss,
     configure_menu_button,
@@ -180,7 +182,7 @@ def _tabla(columnas: Sequence[str], ayuda: str) -> QTableWidget:
     return tabla
 
 
-class _ListaBuscable(QDialog):
+class _ListaBuscable(VentanaDeTrabajo):
     """Cuadro con una tabla que se busca y se ordena, como el visor de CSV.
 
     Las dos ventanas de la vista previa enseñan listas largas (los batches
@@ -238,9 +240,7 @@ class _ListaBuscable(QDialog):
 
     def mostrar(self) -> None:
         """La trae al frente, esté recién abierta o ya abierta detrás."""
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        mostrar_ventana(self)
 
     def _fila_de_busqueda(self, pista: str, ayuda: str) -> QHBoxLayout:
         self._coincidencias: list[int] = []
@@ -262,14 +262,10 @@ class _ListaBuscable(QDialog):
         )
         boton.clicked.connect(self._buscar)
         fila.addWidget(boton)
-        self.buscar_anterior = QPushButton("‹")
-        self.buscar_anterior.setToolTip("Coincidencia anterior")
-        self.buscar_anterior.setEnabled(False)
+        self.buscar_anterior = boton_busqueda(Qt.ArrowType.LeftArrow)
         self.buscar_anterior.clicked.connect(lambda: self._mover_busqueda(-1))
         fila.addWidget(self.buscar_anterior)
-        self.buscar_siguiente = QPushButton("›")
-        self.buscar_siguiente.setToolTip("Coincidencia siguiente")
-        self.buscar_siguiente.setEnabled(False)
+        self.buscar_siguiente = boton_busqueda(Qt.ArrowType.RightArrow)
         self.buscar_siguiente.clicked.connect(lambda: self._mover_busqueda(1))
         fila.addWidget(self.buscar_siguiente)
         # Una frase larga pide de ancho mínimo la frase entera: se recorta

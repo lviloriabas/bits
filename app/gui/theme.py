@@ -18,7 +18,7 @@ Hacen falta tres cosas, y en este orden:
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QLibraryInfo, QObject, Qt, QTranslator, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication, QDialog, QLayout, QMainWindow
 
@@ -181,14 +181,22 @@ def install_application_theme(app: QApplication) -> None:
     Arranca con el tema que el usuario dejo elegido la ultima vez. Si no hay
     ninguno guardado vale el de siempre, el oscuro.
     """
+    # Qt incluye la traducción de sus botones, menús de edición y errores.
+    if not hasattr(app, "_bits_traduccion"):
+        traduccion = QTranslator(app)
+        carpeta = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        if traduccion.load("qtbase_es", carpeta):
+            app.installTranslator(traduccion)
+            app._bits_traduccion = traduccion
     set_tema(leer_tema() or TEMA_POR_OMISION)
     app.setFont(_application_font())
     _esquema_nativo(app)
     _instalar(app)
     app.setProperty(_APPLICATION_THEME_PROPERTY, True)
-    native_theme = _NativeWindowTheme(app)
-    app.installEventFilter(native_theme)
-    app._bits_native_window_theme = native_theme
+    if not hasattr(app, "_bits_native_window_theme"):
+        native_theme = _NativeWindowTheme(app)
+        app.installEventFilter(native_theme)
+        app._bits_native_window_theme = native_theme
 
 
 def aplicar_tema(nombre: str, app: QApplication | None = None) -> bool:

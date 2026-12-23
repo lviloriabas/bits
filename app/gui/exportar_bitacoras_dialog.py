@@ -79,6 +79,7 @@ class ExportarBitacorasDialog(QDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
             "Elegir carpeta…"
         )
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setObjectName("primaryButton")
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
             "Cancelar"
         )

@@ -40,10 +40,10 @@ from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel, QRectF,
 from PySide6.QtGui import (QAction, QBrush, QColor, QGuiApplication, QIcon, QPalette,
                            QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox,
-                               QDialog, QGridLayout, QGroupBox, QHBoxLayout,
+                               QGridLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLayout, QLineEdit, QListView,
                                QListWidgetItem, QMenu, QMessageBox,
-                               QProgressBar, QPushButton, QSizePolicy, QSpinBox,
+                               QPushButton, QSizePolicy, QSpinBox,
                                QSplitter, QStyledItemDelegate, QStyle,
                                QStyleOptionComboBox, QStyleOptionViewItem, QStylePainter,
                                QTableWidgetItem, QToolButton,
@@ -66,7 +66,8 @@ from app.gui.text_copy import CopyableListWidget
 from app.gui.theme import gestor_tema
 from app.gui.tokens import (SPACE_L, SPACE_M, SPACE_S, SPACE_XL, SPACE_XS,
                             link_text_color, paleta)
-from app.gui.widgets import (ElidedLabel, IconoAyuda, SpinBoxWithButtons,
+from app.gui.widgets import (BarraProgreso, VentanaDeTrabajo, mostrar_ventana,
+                             ElidedLabel, IconoAyuda, SpinBoxWithButtons, boton_busqueda,
                              configure_combo_box, configure_menu_button,
                              data_table_qss, pane_status_colors,
                              pintar_celda_del_tema, pintar_del_tema,
@@ -2373,7 +2374,7 @@ class SoltarLotesWorker(QThread):
         _soltar(self._trabajos, self._cliente)
 
 
-class AirVaultWindow(QDialog):
+class AirVaultWindow(VentanaDeTrabajo):
     """Ventana aparte que sube al Web Index una ejecución del historial."""
 
     abrir_corrida_paralela = Signal(str)
@@ -2734,7 +2735,10 @@ class AirVaultWindow(QDialog):
         contenido.setSpacing(SPACE_M)
         ajustes = self._campos()
         self._formulario = ajustes
-        ajustes.addWidget(self._historial(), 0, 0, 1, 3)
+        ejecucion = QHBoxLayout()
+        ejecucion.setSpacing(SPACE_S)
+        ejecucion.addWidget(self._historial(), 1)
+        contenido.addLayout(ejecucion)
         contenido.addLayout(ajustes)
         self._resultado = self._recuadro_de_revision()
         ajustes.addWidget(self._resultado, 5, 0, 1, 3)
@@ -2778,13 +2782,13 @@ class AirVaultWindow(QDialog):
         sidebar.addWidget(self._respuesta_de_la_busqueda())
         sidebar.addLayout(self._fila_avance())
         self._fila_vigilancia(ajustes, 6)
+        ejecucion.addWidget(self.boton_automatizacion)
         self._fila_politica_duplicados(ajustes, 8)
-        acciones = QHBoxLayout()
-        acciones.setSpacing(SPACE_S)
-        acciones.addStretch()
-        acciones.addWidget(self.boton_automatizacion)
-        contenido.addLayout(acciones)
         self._formulario_ancho = None
+        # La fecha y los tres límites comparten columna en el modo compacto.
+        for campo in (self.limite_batch_control, self.minutos_control,
+                      self.porcentaje_duplicados_control):
+            campo.setFixedWidth(self.fecha_combo.maximumWidth())
         self._distribuir_formulario(False)
         principal.installEventFilter(self)
         contenido.addWidget(self._bitacora(), 1)
@@ -2835,7 +2839,6 @@ class AirVaultWindow(QDialog):
         self._resultado.setMinimumHeight(
             0 if ancho else SPACE_XL + SPACE_M + self.reparto_total.fontMetrics().lineSpacing() * 2
         )
-        grid.addWidget(self.historial, 0, 0, 1, 4)
         campos = (self.lote_edit, self.limite_batch_control,
                   self.fecha_combo, self.cookie_edit)
         for indice, (etiqueta, campo) in enumerate(zip(self._etiquetas_campos, campos)):
@@ -3012,7 +3015,7 @@ class AirVaultWindow(QDialog):
         self.cookie_edit = QLineEdit()
         self.cookie_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.cookie_edit.setPlaceholderText(
-            "Se resuelve sola; solo si el navegador falla"
+            "Automática desde el navegador"
         )
         self.cookie_edit.setToolTip(
             "Casi nunca hace falta: el programa toma la sesión de su propio "
@@ -3139,27 +3142,18 @@ class AirVaultWindow(QDialog):
         self.buscar_bitacora_edit.returnPressed.connect(self._buscar_bitacora)
         fila.addWidget(self.buscar_bitacora_edit, 1, 0, 1, 4)
         self.boton_buscar_bitacora = QPushButton("Buscar")
+        self.boton_buscar_bitacora.setAutoDefault(False)
         self.boton_buscar_bitacora.setToolTip(
             "Buscar la bitácora en la cola; repetido, pasa al batch siguiente"
         )
         self.boton_buscar_bitacora.clicked.connect(self._buscar_bitacora)
         fila.addWidget(self.boton_buscar_bitacora, 2, 0)
-        self.buscar_bitacora_anterior = QPushButton("‹")
-        self.buscar_bitacora_anterior.setToolTip(
-            "Batch anterior de los que la llevan"
-        )
-        self.buscar_bitacora_anterior.setEnabled(False)
-        self.buscar_bitacora_anterior.setFixedWidth(28)
+        self.buscar_bitacora_anterior = boton_busqueda(Qt.ArrowType.LeftArrow)
         self.buscar_bitacora_anterior.clicked.connect(
             lambda: self._mover_hallazgo(-1)
         )
         fila.addWidget(self.buscar_bitacora_anterior, 2, 1)
-        self.buscar_bitacora_siguiente = QPushButton("›")
-        self.buscar_bitacora_siguiente.setToolTip(
-            "Batch siguiente de los que la llevan"
-        )
-        self.buscar_bitacora_siguiente.setEnabled(False)
-        self.buscar_bitacora_siguiente.setFixedWidth(28)
+        self.buscar_bitacora_siguiente = boton_busqueda(Qt.ArrowType.RightArrow)
         self.buscar_bitacora_siguiente.clicked.connect(
             lambda: self._mover_hallazgo(1)
         )
@@ -4909,7 +4903,6 @@ class AirVaultWindow(QDialog):
             self.boton_automatizacion, self.menu_automatizacion
         )
         self.boton_automatizacion.setMaximumWidth(self.minutos_control.maximumWidth())
-        fila.addWidget(self.boton_automatizacion, inicio, 2)
 
         self.completar_check = QCheckBox("Completar batch")
         self.completar_check.setChecked(self._opciones.completar)
@@ -4972,7 +4965,7 @@ class AirVaultWindow(QDialog):
         fila = QHBoxLayout()
         self.estado_label = ElidedLabel("", parent=self)
         self.estado_label.hide()
-        self.progreso = QProgressBar()
+        self.progreso = BarraProgreso()
         self.progreso.setRange(0, 100)
         self.progreso.setValue(0)
         self.progreso.setToolTip(
@@ -5046,8 +5039,7 @@ class AirVaultWindow(QDialog):
     def _fila_botones(self) -> QHBoxLayout:
         fila = QHBoxLayout()
         fila.setContentsMargins(0, 0, 0, 0)
-        fila.setSpacing(SPACE_M)
-
+        fila.setSpacing(SPACE_S)
         fila.addStretch()
 
         self.boton_subir = QPushButton("Empezar")
@@ -5586,9 +5578,7 @@ class AirVaultWindow(QDialog):
         """
         from app.gui.automatizacion import CORTADO, EN_CURSO, SUBIR
 
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        mostrar_ventana(self)
         if self.hilo() is not None:
             self._anotar(
                 "Hay trabajo en curso: la subida automática no se lanza"

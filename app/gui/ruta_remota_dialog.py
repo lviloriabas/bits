@@ -38,6 +38,7 @@ class RutaRemotaDialog(QDialog):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)
         self.setWindowTitle(TITULO)
         self._density = fit_to_screen(self, ANCHO, 200)
         self._aplicar_hoja()
@@ -103,6 +104,7 @@ class RutaRemotaDialog(QDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setText(
             "Guardar"
         )
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("primaryButton")
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
             "Cancelar"
         )

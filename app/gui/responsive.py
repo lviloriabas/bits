@@ -72,6 +72,8 @@ QPushButton {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-height: {CONTROL_BOX_H
    que es donde ese reparto hace falta. */
 QPushButton#iconButton {{ padding-left: 4px; padding-right: 6px; }}
 QToolButton {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-height: {CONTROL_BOX_H_COMPACT}px; padding: 0 {CONTROL_PAD_H_COMPACT}px; }}
+QToolButton#spinStepButton {{ padding: 0; }}
+QToolButton#navigationButton {{ min-width: {CONTROL_BOX_H_COMPACT}px; max-width: {CONTROL_BOX_H_COMPACT}px; padding: 0; }}
 QToolButton#primaryButton {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-height: {CONTROL_BOX_H_COMPACT}px; padding: 0 {CONTROL_PAD_H_COMPACT}px; }}
 QToolButton[menuRole="dropdown"] {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-height: {CONTROL_BOX_H_COMPACT}px; padding: 0 20px 0 {CONTROL_PAD_H_COMPACT}px; }}
 QToolButton[menuRole="split"] {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-height: {CONTROL_BOX_H_COMPACT}px; padding: 0 {_SPLIT_PAD_RIGHT}px 0 {_SPLIT_PAD_LEFT}px; }}
@@ -80,7 +82,7 @@ QToolButton[menuRole="split"] {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-heig
    relleno simétrico, que le tira el texto contra el separador. */
 QToolButton#primaryButton[menuRole="split"] {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-height: {CONTROL_BOX_H_COMPACT}px; padding: 0 {_SPLIT_PAD_RIGHT}px 0 {_SPLIT_PAD_LEFT}px; }}
 QGroupBox {{ margin-top: 0; padding: 22px 8px 8px 8px; }}
-QGroupBox::title {{ top: 4px; }}
+QGroupBox::title {{ left: 14px; top: 4px; }}
 QLineEdit {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-height: {CONTROL_BOX_H_COMPACT}px; padding: 0 {CONTROL_PAD_H_COMPACT}px; }}
 QSpinBox {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-height: {CONTROL_BOX_H_COMPACT}px; padding: 0 {CONTROL_PAD_H_COMPACT}px; }}
 QComboBox {{ min-height: {CONTROL_BOX_H_COMPACT}px; max-height: {CONTROL_BOX_H_COMPACT}px; padding: 0 28px 0 {CONTROL_PAD_H_COMPACT}px; }}
@@ -274,7 +276,17 @@ def fit_to_screen(window, width: int, height: int) -> Density:
     Devuelve la densidad que le corresponde al alto resultante, que es la que
     la ventana tiene que aplicarse antes de construirse.
     """
-    geometry = fitted_geometry(QSize(width, height), available_area(window))
+    # Los cuadros de edición siguen a su ventana, incluso en el segundo
+    # monitor. Las ventanas independientes conservan su centro de pantalla.
+    padre = window.parentWidget()
+    ancla = padre.window() if padre is not None and padre.isVisible() else None
+    area = available_area(ancla or window)
+    geometry = fitted_geometry(QSize(width, height), area)
+    if ancla is not None:
+        marco = QRect(geometry.topLeft(), geometry.size() + FRAME_ALLOWANCE)
+        marco.moveCenter(ancla.frameGeometry().center())
+        geometry.moveLeft(max(area.left(), min(marco.left(), area.right() - marco.width() + 1)))
+        geometry.moveTop(max(area.top(), min(marco.top(), area.bottom() - marco.height() + 1)))
     window.resize(geometry.size())
     window.move(geometry.topLeft())
     return density_for(geometry.height())

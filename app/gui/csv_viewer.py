@@ -84,7 +84,7 @@ from app.gui.export_options import ExportOptionsGroup
 from app.gui.exportar_bitacoras_dialog import ExportarBitacorasDialog
 from app.gui.field_selector import ImportantFieldsDialog
 from app.gui.memoria import VISOR, recordar
-from app.gui.responsive import ROOMY, Density, density_for, fit_to_screen
+from app.gui.responsive import COMPACT, ROOMY, Density, density_for, fit_to_screen
 from app.gui.resumen_corrida import (
     detalle_entrega,
     resumir_corrida,
@@ -100,6 +100,7 @@ from app.gui.widgets import (
     TABLE_RADIUS,
     TABLE_SELECTION_BG,
     ElidedLabel,
+    boton_busqueda,
     ZoomableScrollArea,
     ZoomOverlay,
     al_cambiar_tema,
@@ -145,7 +146,7 @@ _TABLE_SHARE = 3
 # de más atrás sigue estando en output/ y se abre con «Seleccionar carpeta».
 _HISTORY_LIMIT = 25
 # Lo que dice el indicador de búsqueda mientras no hay nada que buscar.
-_SEARCH_HINT = "Siete dígitos buscan una bitácora en todos los batches locales."
+_SEARCH_HINT = "Use 7 dígitos para buscar en todas las ejecuciones."
 # El botón lo recupera cuando deja de explicar por qué no se pueden generar
 # las salidas.
 _GENERAR_TOOLTIP = (
@@ -165,36 +166,22 @@ def _pdf_pane_qss() -> str:
         # El panel va en la misma superficie que la tabla a la que acompaña: con
         # otro fondo quedaba como un bloque suelto al lado de ella.
         f"#embeddedPdfPane {{ background: {c.PANE_BG};"
-        f" border: 1px solid {c.PANE_SURFACE_BG}; border-radius: {TABLE_RADIUS}px; }}"
+        f" border: 1px solid {c.PANE_BORDER}; border-radius: {TABLE_RADIUS}px; }}"
         # Mismo radio que el marco que la contiene: quedaba en 4px, un cuadro
         # distinto al del resto de la aplicacion (QGroupBox, tablas, timeSummary).
+        "#pdfSurface::corner { background: transparent; }"
         f"#pdfSurface {{ background: {c.PANE_SURFACE_BG};"
         f" border: 1px solid {c.PANE_BORDER}; border-radius: {TABLE_RADIUS}px; }}"
         # Sin fondo explícito, la etiqueta pinta el color de ventana y tapa la
         # superficie del panel justo cuando solo muestra el mensaje de estado.
         f"#pdfPage {{ color: {c.PANE_TEXT}; padding: 0; background: transparent; }}"
         f"#embeddedPdfPane QLabel {{ color: {c.PANE_TEXT}; background: transparent; }}"
-        # Los campos suben un escalón sobre el panel para seguir leyéndose como
-        # controles y no como parte del fondo.
-        "#embeddedPdfPane QComboBox, #embeddedPdfPane QLineEdit,"
-        "#embeddedPdfPane QPushButton, #embeddedPdfPane QToolButton {"
-        f" background: {c.PANE_CONTROL_BG}; color: {c.PANE_TEXT};"
-        f" border: 1px solid {c.PANE_BORDER}; border-radius: {TABLE_RADIUS}px; padding: 2px 6px; }}"
-        "#embeddedPdfPane QComboBox:hover, #embeddedPdfPane QPushButton:hover,"
-        "#embeddedPdfPane QToolButton:hover {"
-        f" background: {c.PANE_CONTROL_HOVER}; }}"
-        "#embeddedPdfPane QComboBox:disabled, #embeddedPdfPane QPushButton:disabled,"
-        "#embeddedPdfPane QToolButton:disabled {"
-        f" background: {c.PANE_BG}; color: {c.TEXT_DISABLED}; }}"
-        # La lista desplegable es una ventana aparte y no hereda el fondo.
-        "#embeddedPdfPane QComboBox QAbstractItemView {"
-        f" background: {c.PANE_CONTROL_BG}; color: {c.PANE_TEXT};"
-        f" selection-background-color: palette(highlight); }}"
+        # Los campos heredan las medidas de la ventana. El espacio reservado
+        # para las barras permanece estable al acercar y alejar la página.
+    ) + scrollbars_qss("#embeddedPdfPane") + (
         "#pdfSurface QScrollBar:disabled, #pdfSurface QScrollBar::handle:disabled {"
         f" background: {c.PANE_SURFACE_BG}; }}"
-        # El recuadro de zoom va al final: sus reglas y las del panel tienen la
-        # misma especificidad y aquí gana la última.
-    ) + scrollbars_qss("#embeddedPdfPane") + zoom_overlay_qss()
+    ) + zoom_overlay_qss()
 
 
 def _folder_key(path: Path | str) -> str:
@@ -891,6 +878,7 @@ class EmbeddedPdfViewer(QFrame):
     """
 
     relocateRequested = Signal()
+    render_detenido = Signal()
 
     def apply_density(self, density: Density) -> None:
         """Aprieta los mínimos del panel cuando la ventana es baja."""
@@ -950,7 +938,17 @@ class EmbeddedPdfViewer(QFrame):
         """Cargador vivo en su hilo; se arranca la primera vez que hace falta."""
         if self._loader is None:
             self._loader = PdfPageLoader()
-            self._loader_thread = QThread(self)
+            hilo = self._loader_thread = QThread(self)
+            hilo.finished.connect(self.render_detenido)
+
+            # Si se destruye el contenedor directamente, Qt omite closeEvent.
+            # El hilo hijo no puede destruirse hasta terminar la página actual.
+            # No capturar el visor, que en este punto ya se está destruyendo.
+            def finalizar_render():
+                hilo.quit()
+                hilo.wait()
+
+            self.destroyed.connect(finalizar_render)
             self._loader.moveToThread(self._loader_thread)
             self._loader.requested.connect(self._loader.run)
             self._loader.ready.connect(self._on_page_ready)
@@ -958,15 +956,29 @@ class EmbeddedPdfViewer(QFrame):
             self._loader_thread.start()
         return self._loader
 
+    def showEvent(self, event) -> None:  # noqa: N802 - API Qt
+        super().showEvent(event)
+        # Un cierre inmediato puede parar el hilo antes de que reciba la
+        # página solicitada. Al reabrir, reanudar su cola sin pedirla dos veces.
+        if self._pending_render is not None:
+            self._ensure_loader()
+
+    def detener_render(self) -> QThread | None:
+        """Pide salir del bucle de render sin detener la interfaz."""
+        hilo = self._loader_thread
+        if hilo is not None and hilo.isRunning():
+            hilo.quit()
+            return hilo
+        return None
+
     def shutdown(self) -> None:
         """Detiene el hilo de render antes de que el panel se destruya.
 
         Destruir un ``QThread`` en marcha aborta el proceso, así que la
         ventana que contiene el panel llama aquí al cerrarse.
         """
-        thread = self._loader_thread
-        if thread is not None and thread.isRunning():
-            thread.quit()
+        thread = self.detener_render()
+        if thread is not None:
             thread.wait(5000)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - API Qt
@@ -1105,6 +1117,7 @@ class EmbeddedPdfViewer(QFrame):
         controls.setContentsMargins(0, 0, 0, 0)
         controls.setSpacing(SPACE_S)
         self.prev = QToolButton()
+        self.prev.setObjectName("navigationButton")
         self.prev.setArrowType(Qt.ArrowType.LeftArrow)
         self.prev.setToolTip("Página anterior (flecha izquierda)")
         self.prev.setAccessibleName("Página anterior")
@@ -1121,6 +1134,7 @@ class EmbeddedPdfViewer(QFrame):
         self.total_pages = QLabel("de 0")
         controls.addWidget(self.total_pages)
         self.next = QToolButton()
+        self.next.setObjectName("navigationButton")
         self.next.setArrowType(Qt.ArrowType.RightArrow)
         self.next.setToolTip("Página siguiente (flecha derecha)")
         self.next.setAccessibleName("Página siguiente")
@@ -1140,7 +1154,7 @@ class EmbeddedPdfViewer(QFrame):
 
         self._update_source_status()
         self._show_placeholder(
-            "Seleccione una carpeta procesada o un CSV para ver sus páginas."
+            "Elija una ejecución para ver sus páginas."
         )
         self._sync_controls()
 
@@ -1718,6 +1732,11 @@ class CsvViewerWindow(QMainWindow):
         self._has_status_columns = False
 
         self._splitter_adjusted = False
+        self._primer_inicio = True
+        self._ajuste = QTimer(self)
+        self._ajuste.setSingleShot(True)
+        self._ajuste.timeout.connect(self._balance_content_splitter)
+        self._cierre_pendiente = False
         self._outputs_worker = None
         # Qué escribió la última ejecución del hilo de salidas: generarlas o
         # eliminar páginas. El aviso final de cada una no es el mismo.
@@ -1728,7 +1747,7 @@ class CsvViewerWindow(QMainWindow):
         # El indicador de abajo lleva dos cosas: el resumen de la tabla, que
         # se rehace en cada cambio de columnas, y el estado de la exportación,
         # que sobrevive a esos cambios hasta que se abre otro CSV.
-        self._summary = "Seleccione una carpeta o un CSV para visualizarlo."
+        self._summary = "Sin resultados cargados"
         self._export_note = ""
 
         self.setWindowTitle("Visor de resultados CSV")
@@ -1777,9 +1796,11 @@ class CsvViewerWindow(QMainWindow):
         layout.setSpacing(self._density.root_spacing)
         self._root_layout = layout
 
-        history_row = QHBoxLayout()
-        history_row.setSpacing(SPACE_S)
-        history_row.addWidget(QLabel("Historial:"))
+        self._origen = origen = QGridLayout()
+        origen.setHorizontalSpacing(SPACE_S)
+        origen.setColumnStretch(1, 1)
+        layout.addLayout(origen)
+        origen.addWidget(QLabel("Historial:"), 0, 0)
         self.history_combo = QComboBox()
         self.history_combo.setToolTip(
             "Ejecuciones procesadas, de la más reciente a la más antigua. Las "
@@ -1790,44 +1811,37 @@ class CsvViewerWindow(QMainWindow):
         # que volver a elegir la ejecución que ya está abierta la recarga y
         # sincronizar la lista desde el código no dispara una carga.
         self.history_combo.activated.connect(self._on_history_activated)
-        history_row.addWidget(self.history_combo, 1)
-        layout.addLayout(history_row)
+        origen.addWidget(self.history_combo, 0, 1, 1, 3)
 
-        folder_row = QHBoxLayout()
-        folder_row.setSpacing(SPACE_S)
-        folder_row.addWidget(QLabel("Origen:"))
+        origen.addWidget(QLabel("Origen:"), 1, 0)
         self.folder_edit = QLineEdit()
         self.folder_edit.setReadOnly(True)
         self.folder_edit.setPlaceholderText(
             "Seleccione una carpeta procesada o un archivo CSV"
         )
         self.folder_edit.setAccessibleName("Origen de los CSV mostrados")
-        folder_row.addWidget(self.folder_edit, 1)
+        origen.addWidget(self.folder_edit, 1, 1)
         browse = QPushButton("Seleccionar carpeta…")
         browse.setToolTip("Abrir una carpeta procesada y listar sus CSV")
         browse.clicked.connect(self.browse_for_folder)
-        folder_row.addWidget(browse)
+        origen.addWidget(browse, 1, 2)
         browse_csv = QPushButton("Seleccionar CSV…")
         browse_csv.setToolTip("Abrir directamente un archivo CSV procesado")
         browse_csv.clicked.connect(self.browse_for_csv)
-        folder_row.addWidget(browse_csv)
-        layout.addLayout(folder_row)
+        origen.addWidget(browse_csv, 1, 3)
 
-        controls = QHBoxLayout()
-        controls.setSpacing(SPACE_S)
-        controls.addWidget(QLabel("Archivo CSV:"))
+        origen.addWidget(QLabel("Archivo CSV:"), 2, 0)
         self.csv_combo = QComboBox()
         self.csv_combo.setEnabled(False)
         self.csv_combo.currentIndexChanged.connect(self._on_csv_changed)
-        controls.addWidget(self.csv_combo, 1)
-        layout.addLayout(controls)
-
         view_controls = QHBoxLayout()
         view_controls.setSpacing(SPACE_S)
+        view_controls.addWidget(self.csv_combo, 1)
+        origen.addLayout(view_controls, 2, 1, 1, 3)
         self.fields_check = QCheckBox("Mostrar campos")
         self.fields_check.setEnabled(False)
         self.fields_check.setToolTip(
-            "Dibuja los recuadros de los campos sobre la pagina del visor."
+            "Muestra los campos sobre la página del PDF."
         )
         self.fields_check.toggled.connect(self._apply_pdf_overlay)
         # Los dos controles de esta fila eligen cómo se mira el CSV, no qué
@@ -1836,7 +1850,6 @@ class CsvViewerWindow(QMainWindow):
         # y al abrirlo se dibuja ya con lo que dicen.
         recordar(VISOR, "mostrar_campos", self.fields_check)
         view_controls.addWidget(self.fields_check)
-        view_controls.addStretch()
         self.column_toggle = QCheckBox("Columnas importantes")
         self.column_toggle.setChecked(True)
         self.column_toggle.setToolTip(
@@ -1854,13 +1867,12 @@ class CsvViewerWindow(QMainWindow):
         self.important_fields_button.setVisible(False)
         self.important_fields_button.clicked.connect(self._open_field_selector)
         view_controls.addWidget(self.important_fields_button)
-        layout.addLayout(view_controls)
 
         search_row = QHBoxLayout()
         search_row.setSpacing(SPACE_S)
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(
-            "Bitácora de 7 dígitos en todos los batches; otro texto en este CSV"
+            "Buscar bitácora o texto en este CSV"
         )
         self.search_edit.setAccessibleName("Buscar bitácoras locales o texto en el CSV")
         self.search_edit.setToolTip(
@@ -1877,12 +1889,10 @@ class CsvViewerWindow(QMainWindow):
         search.setToolTip("Buscar el texto; repetido, pasa a la coincidencia siguiente")
         search.clicked.connect(self._find_in_csv)
         search_row.addWidget(search)
-        self.search_prev = QPushButton("‹")
-        self.search_prev.setToolTip("Coincidencia anterior")
+        self.search_prev = boton_busqueda(Qt.ArrowType.LeftArrow)
         self.search_prev.clicked.connect(lambda: self._move_search(-1))
         search_row.addWidget(self.search_prev)
-        self.search_next = QPushButton("›")
-        self.search_next.setToolTip("Coincidencia siguiente")
+        self.search_next = boton_busqueda(Qt.ArrowType.RightArrow)
         self.search_next.clicked.connect(lambda: self._move_search(1))
         search_row.addWidget(self.search_next)
         self.search_context = ElidedLabel(_SEARCH_HINT)
@@ -1905,10 +1915,10 @@ class CsvViewerWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.content_splitter = splitter
         splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(6)
         splitter.splitterMoved.connect(self._on_splitter_moved)
         self.pdf_viewer = EmbeddedPdfViewer(density=self._density)
         self.pdf_viewer.relocateRequested.connect(self._relocate_source_pdfs)
+        self.pdf_viewer.render_detenido.connect(self._continuar_cierre)
         splitter.addWidget(self.pdf_viewer)
         # Con modelo propio: una ejecución grande son más de doscientas mil
         # celdas, y un ítem por celda dejaba la ventana sin responder tanto
@@ -1991,6 +2001,12 @@ class CsvViewerWindow(QMainWindow):
         # Al final: el historial se sincroniza con lo que hay abierto y para
         # eso necesita el resto de los controles ya construidos.
         self._refresh_history()
+        self._sync_search_controls()
+        self._ajustar_filas()
+
+    def _ajustar_filas(self) -> None:
+        self._origen.setVerticalSpacing(self._density.root_spacing)
+        self.content_splitter.setHandleWidth(self._density.group_spacing)
 
     def _apply_density_stylesheet(self) -> None:
         """Hoja de la ventana con el fragmento de medidas de la densidad."""
@@ -2011,18 +2027,32 @@ class CsvViewerWindow(QMainWindow):
         )
         self._root_layout.setSpacing(density.root_spacing)
         self.pdf_viewer.apply_density(density)
+        self._ajustar_filas()
+        self._ajustar_alto_minimo()
 
     def showEvent(self, event) -> None:  # noqa: N802 - API Qt
         super().showEvent(event)
-        self._refresh_history()
+        # El constructor ya leyó el historial. Evita recorrer dos veces la
+        # carpeta compartida y volver a hacerlo al restaurar desde la barra.
+        if not self._primer_inicio and not event.spontaneous():
+            self._refresh_history()
+        self._primer_inicio = False
         self._update_responsive_layout()
-        QTimer.singleShot(0, self, self._balance_content_splitter)
+        self._ajustar_alto_minimo()
+        self._ajuste.start(0)
+
+    def _ajustar_alto_minimo(self) -> None:
+        # Al pasar de un monitor grande a uno bajo Qt limitaría el primer
+        # resize al alto del PDF holgado, antes de aplicar el modo compacto.
+        reserva = self._density.pdf_pane_min_height - COMPACT.pdf_pane_min_height
+        self.setMinimumHeight(max(0, self.minimumSizeHint().height() - reserva))
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - API Qt
         super().resizeEvent(event)
         if hasattr(self, "content_splitter"):
             self._update_responsive_layout()
-            QTimer.singleShot(0, self, self._balance_content_splitter)
+            if not self._splitter_adjusted:
+                self._ajuste.start(0)
 
     def _on_splitter_moved(self, _position: int, _index: int) -> None:
         """Una vez que el usuario reparte el espacio, se respeta su medida."""
@@ -2047,34 +2077,45 @@ class CsvViewerWindow(QMainWindow):
             self._reset_search()
             if self._exportar_worker is not None:
                 self._exportar_worker.requestInterruption()
-        return [hilo for hilo in (self._search_worker, self._exportar_worker, self._outputs_worker)
-                if hilo is not None]
+        activos = [hilo for hilo in (self._search_worker, self._exportar_worker, self._outputs_worker)
+                   if hilo is not None]
+        if not activos:
+            render = self.pdf_viewer.detener_render()
+            if render is not None:
+                activos.append(render)
+        return activos
 
     def closeEvent(self, event) -> None:  # noqa: N802 - API Qt
-        """Detiene los hilos antes de cerrar.
-
-        El panel es un hijo de la ventana: cerrarla no le entrega un evento
-        de cierre, y dejar su hilo de render vivo abortaría el proceso al
-        destruir la ventana. Generar las salidas no se puede interrumpir a
-        mitad de escritura, así que se lo espera; exportar bitácoras sí se
-        corta entre un archivo y el siguiente.
-        """
-        self._reset_search()
-        if self._search_worker is not None:
-            if not self._search_worker.wait(3000):
-                self.search_context.setText("Cancelando la búsqueda antes de cerrar…")
-                self._search_worker.finished.connect(self.close)
-                event.ignore()
-                return
-        self.pdf_viewer.shutdown()
-        exportando = self._exportar_worker
-        if exportando is not None and exportando.isRunning():
-            exportando.requestInterruption()
-            exportando.wait(30000)
-        worker = self._outputs_worker
-        if worker is not None and worker.isRunning():
-            worker.wait(30000)
+        """Conserva el visor hasta que se hayan entregado las escrituras."""
+        if not self._cierre_pendiente:
+            self._reset_search()
+            if self._exportar_worker is not None:
+                self._exportar_worker.requestInterruption()
+            # Permite que una búsqueda cancelada entre dos archivos termine
+            # en este turno. Una lectura lenta se espera con el bucle de Qt.
+            if self._search_worker is not None:
+                self._search_worker.wait(20)
+        # Una escritura terminada aún puede tener en cola la recarga del
+        # CSV y su página. Esperar a sus slots antes de detener el visor.
+        pendiente = (
+            self._outputs_worker is not None
+            or self._exportar_worker is not None
+            or (self._search_worker is not None and self._search_worker.isRunning())
+        )
+        if pendiente or self.pdf_viewer.detener_render() is not None:
+            self._cierre_pendiente = True
+            self.centralWidget().setEnabled(False)
+            self.status_label.setText("Cerrando al terminar las tareas pendientes…")
+            event.ignore()
+            return
+        self._cierre_pendiente = False
+        self.centralWidget().setEnabled(True)
+        self._refresh_status()
         super().closeEvent(event)
+
+    def _continuar_cierre(self) -> None:
+        if self._cierre_pendiente:
+            self.close()
 
     def set_start_folder(self, start_folder: Path) -> None:
         """Cambia la carpeta de la que sale el historial.
@@ -2084,6 +2125,8 @@ class CsvViewerWindow(QMainWindow):
         historial se rehace al mostrarse.
         """
         self._start_folder = Path(start_folder)
+        if self.isVisible():
+            self._refresh_history()
 
     def _refresh_history(self) -> None:
         """Rellena el historial con las últimas ejecuciones de la carpeta base.
@@ -2281,7 +2324,7 @@ class CsvViewerWindow(QMainWindow):
         self.important_fields_button.setVisible(bool(columns))
         self.fields_check.setEnabled(self._template is not None)
         self.fields_check.setToolTip(
-            "Dibuja los recuadros de los campos sobre la pagina del visor."
+            "Muestra los campos sobre la página del PDF."
             if self._template is not None
             else "Este CSV no identifica una plantilla disponible."
         )
@@ -2966,6 +3009,7 @@ class CsvViewerWindow(QMainWindow):
     def _on_exportar_finished(self) -> None:
         self._exportar_worker = None
         self._sync_export_button()
+        self._continuar_cierre()
 
     def _start_outputs(
         self, reports: list, options, note: str, context: str
@@ -3071,6 +3115,7 @@ class CsvViewerWindow(QMainWindow):
     def _on_outputs_finished(self) -> None:
         self._outputs_worker = None
         self._sync_export_button()
+        self._continuar_cierre()
 
     def _on_current_row_changed(self, current, _previous) -> None:
         """Sigue con el visor la fila activa de la tabla."""
@@ -3246,7 +3291,7 @@ class CsvViewerWindow(QMainWindow):
             self.table.scrollTo(index)
 
         location = self._show_row_in_pdf(source_row)
-        self.search_context.setText(f"{context} · {location}{self._search_note}")
+        self.search_context.setText(f"{context} - {location}{self._search_note}")
         self._sync_search_controls()
 
     def _reset_search(self, _text: str = "") -> None:
@@ -3289,7 +3334,7 @@ class CsvViewerWindow(QMainWindow):
         if generation != self._search_generation:
             return
         if result.unavailable:
-            self._search_note = f" · {len(result.unavailable)} archivo(s) o carpeta(s) sin consultar"
+            self._search_note = f" - {len(result.unavailable)} archivo(s) o carpeta(s) sin consultar"
         self._local_matches = result.matches
         if not result.matches:
             self.search_context.setText(
@@ -3311,6 +3356,7 @@ class CsvViewerWindow(QMainWindow):
         if worker is not None:
             worker.deleteLater()
         self._start_local_search()
+        self._continuar_cierre()
 
     def _column_to_focus(self, column: str) -> int:
         """Columna sobre la que se posa el cursor al mostrar una coincidencia.

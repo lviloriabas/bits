@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QCheckBox,
     QDateEdit,
-    QDialog,
     QGridLayout,
     QGroupBox,
     QHeaderView,
@@ -32,7 +31,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QProgressBar,
     QPushButton,
     QStyle,
     QStyleOptionFrame,
@@ -78,7 +76,6 @@ from app.gui.tokens import (
     CONTROL_HEIGHT,
     CONTROL_HEIGHT_COMPACT,
     RADIUS_CONTROL,
-    SPACE_L,
     SPACE_S,
     accent_color,
     blend,
@@ -94,6 +91,8 @@ from app.gui.web_reports_tiempos import (
     Estimacion,
 )
 from app.gui.widgets import (
+    VentanaDeTrabajo,
+    BarraProgreso,
     FlatSelectionDelegate,
     al_cambiar_tema,
     align_vertical_scrollbar_to_header,
@@ -522,7 +521,7 @@ class _CasillaDeFila(_SeleccionWebReports):
         return super().editorEvent(evento, modelo, opcion, indice)
 
 
-class WebReportsWindow(QDialog):
+class WebReportsWindow(VentanaDeTrabajo):
     """Suite de consulta para limpiar excepciones de Web Reports."""
 
     COLUMNAS = (
@@ -607,75 +606,70 @@ class WebReportsWindow(QDialog):
         cuerpo.setSpacing(self._densidad.root_spacing)
 
         consulta = QGroupBox("Log Page Audit")
-        grid = QGridLayout(consulta)
-        grid.setHorizontalSpacing(SPACE_S)
-        grid.setVerticalSpacing(self._densidad.group_spacing)
+        opciones = QGridLayout(consulta)
+        opciones.setContentsMargins(SPACE_S, self._densidad.group_margin_v,
+                                    SPACE_S, self._densidad.group_margin_v)
+        opciones.setHorizontalSpacing(SPACE_S)
+        opciones.setVerticalSpacing(self._densidad.group_spacing)
+        opciones.setColumnStretch(1, 1)
+        opciones.setColumnStretch(3, 1)
 
         hoy = QDate.currentDate()
         inicio = QDate(hoy.year(), hoy.month(), 1)
-        grid.addWidget(QLabel("Desde:"), 0, 0)
+        opciones.addWidget(QLabel("Desde:"), 0, 0)
         self.desde_edit = self._fecha(inicio)
         self.desde_edit.setToolTip("Primer día del reporte, incluido.")
         recordar(WEB_REPORTS, "desde", self.desde_edit)
-        grid.addWidget(self.desde_edit, 0, 1)
-        grid.addWidget(QLabel("Hasta:"), 0, 2)
+        opciones.addWidget(self.desde_edit, 0, 1)
+        opciones.addWidget(QLabel("Hasta:"), 0, 2)
         self.hasta_edit = self._fecha(hoy)
         self.hasta_edit.setToolTip("Último día del reporte, incluido.")
         recordar(WEB_REPORTS, "hasta", self.hasta_edit)
-        grid.addWidget(self.hasta_edit, 0, 3)
-        # Columna vacía entre el rango y el filtro: son dos preguntas
-        # distintas y sin ese aire la fila se leía como seis controles
-        # seguidos, con «Mostrar:» pegado al campo de la fecha final.
-        grid.setColumnMinimumWidth(4, SPACE_L)
-        grid.addWidget(QLabel("Mostrar:"), 0, 5)
-        self.filtro_combo = self._combo("filtro", OPCIONES_MOSTRAR)
-        self.filtro_combo.setToolTip("Duplicadas, mal indexadas o ambas.")
-        grid.addWidget(self.filtro_combo, 0, 6)
-        grid.setColumnStretch(7, 1)
+        opciones.addWidget(self.hasta_edit, 0, 3)
 
-        opciones = QGridLayout()
-        opciones.setHorizontalSpacing(SPACE_S)
-        opciones.setVerticalSpacing(self._densidad.group_spacing)
-        opciones.addWidget(QLabel("Repositorio:"), 0, 0)
+        opciones.addWidget(QLabel("Repositorio:"), 1, 0)
         self.repositorio_combo = self._combo("repositorio", OPCIONES_REPOSITORIO)
-        opciones.addWidget(self.repositorio_combo, 0, 1)
-        opciones.addWidget(QLabel("Tipo de libro:"), 0, 2)
+        opciones.addWidget(self.repositorio_combo, 1, 1)
+        opciones.addWidget(QLabel("Tipo de libro:"), 1, 2)
         self.libro_combo = self._combo("tipo_libro", OPCIONES_LIBRO)
-        opciones.addWidget(self.libro_combo, 0, 3)
+        opciones.addWidget(self.libro_combo, 1, 3)
 
-        opciones.addWidget(QLabel("Aeronaves:"), 1, 0)
+        opciones.addWidget(QLabel("Aeronaves:"), 2, 0)
         self.aeronaves_edit = QLineEdit()
         self.aeronaves_edit.setPlaceholderText("Todas")
         self.aeronaves_edit.setToolTip("AC Numbers(s): escriba el filtro igual que en AirVault.")
         recordar(WEB_REPORTS, "aeronaves", self.aeronaves_edit)
-        opciones.addWidget(self.aeronaves_edit, 1, 1)
-        opciones.addWidget(QLabel("Bitácoras:"), 1, 2)
+        opciones.addWidget(self.aeronaves_edit, 2, 1)
+        opciones.addWidget(QLabel("Bitácoras:"), 2, 2)
         self.bitacoras_edit = QLineEdit()
         self.bitacoras_edit.setPlaceholderText("Todas")
         self.bitacoras_edit.setToolTip("Log Page(s): escriba el filtro igual que en AirVault.")
         recordar(WEB_REPORTS, "bitacoras", self.bitacoras_edit)
-        opciones.addWidget(self.bitacoras_edit, 1, 3)
+        opciones.addWidget(self.bitacoras_edit, 2, 3)
 
-        opciones.addWidget(QLabel("Mínimo de páginas:"), 2, 0)
+        opciones.addWidget(QLabel("Mínimo de páginas:"), 3, 0)
         self.minimo_combo = self._combo("minimo_paginas", OPCIONES_MINIMO)
         self.minimo_combo.setToolTip("Min Book Pages Cutoff: el mismo umbral de AirVault.")
-        opciones.addWidget(self.minimo_combo, 2, 1)
-        opciones.addWidget(QLabel("Orden:"), 2, 2)
+        opciones.addWidget(self.minimo_combo, 3, 1)
+        opciones.addWidget(QLabel("Orden:"), 3, 2)
         self.orden_combo = self._combo("orden", OPCIONES_ORDEN)
-        opciones.addWidget(self.orden_combo, 2, 3)
+        opciones.addWidget(self.orden_combo, 3, 3)
 
-        opciones.addWidget(QLabel("Refresh:"), 3, 0)
+        opciones.addWidget(QLabel("Refresh:"), 4, 0)
         self.actualizar_combo = self._combo("actualizar", OPCIONES_ACTUALIZAR, "1")
-        self.actualizar_combo.setToolTip("YES regenera los datos; NO usa el reporte guardado por AirVault.")
-        opciones.addWidget(self.actualizar_combo, 3, 1)
-        grid.addLayout(opciones, 1, 0, 1, 8)
+        self.actualizar_combo.setToolTip("Con YES se genera un reporte nuevo. Con NO se usa el último de AirVault.")
+        opciones.addWidget(self.actualizar_combo, 4, 1)
+        opciones.addWidget(QLabel("Mostrar:"), 4, 2)
+        self.filtro_combo = self._combo("filtro", OPCIONES_MOSTRAR)
+        self.filtro_combo.setToolTip("Duplicadas, mal indexadas o ambas.")
+        opciones.addWidget(self.filtro_combo, 4, 3, Qt.AlignmentFlag.AlignLeft)
 
         ayuda = QLabel(
-            "Haga doble clic en un enlace para abrirlo en Web Search."
+            "Doble clic en un enlace para abrir Web Search."
         )
         ayuda.setWordWrap(True)
         pintar_del_tema(ayuda, lambda: f"color: {color_ayuda()};")
-        grid.addWidget(ayuda, 2, 0, 1, 8)
+        opciones.addWidget(ayuda, 5, 0, 1, 4)
         cuerpo.addWidget(consulta)
         # Con el cuadro ya colgado de la ventana, que es cuando los campos
         # heredan la hoja de estilo y saben cuánto miden de verdad.
@@ -721,7 +715,7 @@ class WebReportsWindow(QDialog):
         # quedan juntas debajo, sin reservar una fila para cada control.
         fila_progreso = QHBoxLayout()
         fila_progreso.setSpacing(SPACE_S)
-        self.progreso = QProgressBar()
+        self.progreso = BarraProgreso()
         self.progreso.setRange(0, 100)
         self.progreso.setValue(0)
         self.progreso.setTextVisible(True)
@@ -942,7 +936,9 @@ class WebReportsWindow(QDialog):
         aceptar = dialogo.addButton(
             "Corregir", QMessageBox.ButtonRole.AcceptRole
         )
-        dialogo.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+        cancelar = dialogo.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+        dialogo.setDefaultButton(cancelar)
+        dialogo.setEscapeButton(cancelar)
         dialogo.exec()
         return dialogo.clickedButton() is aceptar
 

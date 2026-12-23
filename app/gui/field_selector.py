@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from app.gui.responsive import fit_to_screen
 from app.gui.theme import gestor_tema
-from app.gui.tokens import SPACE_S
+from app.gui.tokens import SPACE_M, SPACE_S, SPACE_XS
 from app.gui.widgets import window_stylesheet
 
 
@@ -35,6 +35,7 @@ class ImportantFieldsDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)
         self.setWindowTitle("Seleccionar columnas importantes")
         # En una pantalla baja el alto pedido no cabe y los botones de
         # aceptar y cancelar quedan por debajo del borde.
@@ -49,6 +50,13 @@ class ImportantFieldsDialog(QDialog):
         # emisión guarda el archivo y repinta el visor.
         self._bulk_update = False
         self._build_ui(set(selected))
+        # Mide la lista completa. El área de desplazamiento solo interviene
+        # si las columnas requieren más alto del que admite el diálogo.
+        self.ensurePolished()
+        self.layout().activate()
+        alto = self.layout().totalHeightForWidth(self.width())
+        alto += self._lista.widget().sizeHint().height() - self._lista.sizeHint().height()
+        fit_to_screen(self, self.width(), min(self.height(), alto + SPACE_M))
 
     def _aplicar_hoja(self) -> None:
         """La hoja del cuadro, con los tonos y las medidas de ahora."""
@@ -64,28 +72,27 @@ class ImportantFieldsDialog(QDialog):
         layout.setContentsMargins(margin, margin, margin, margin)
         layout.setSpacing(SPACE_S)
         intro = QLabel(
-            "Elija las columnas de la vista resumida y de los recuadros de la "
-            "vista previa. La selección se guarda por plantilla y no "
-            "modifica el CSV."
+            "Elija las columnas para la vista resumida y la vista previa. "
+            "El CSV se conserva completo."
         )
-        # Sin ajuste de línea el párrafo entero era el ancho mínimo del
-        # diálogo: pedía 420 px y se abría con más de 1200.
         intro.setWordWrap(True)
         layout.addWidget(intro)
         bulk_row = QHBoxLayout()
         bulk_row.setSpacing(SPACE_S)
         select_all = QPushButton("Marcar todas")
+        select_all.setAutoDefault(False)
         select_all.setToolTip("Marcar todas las columnas de la lista")
         select_all.clicked.connect(lambda: self._set_all(True))
         bulk_row.addWidget(select_all)
         clear_all = QPushButton("Desmarcar todas")
+        clear_all.setAutoDefault(False)
         clear_all.setToolTip("Desmarcar todas las columnas de la lista")
         clear_all.clicked.connect(lambda: self._set_all(False))
         bulk_row.addWidget(clear_all)
         bulk_row.addStretch()
         layout.addLayout(bulk_row)
 
-        scroll = QScrollArea()
+        self._lista = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setStyleSheet(
             "QScrollArea { background: transparent; border: 0; }"
@@ -94,7 +101,7 @@ class ImportantFieldsDialog(QDialog):
         body = QWidget()
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(SPACE_S, SPACE_S, SPACE_S, SPACE_S)
-        body_layout.setSpacing(SPACE_S)
+        body_layout.setSpacing(SPACE_XS)
         for column in self.columns:
             check = QCheckBox(column)
             check.setChecked(column in selected)
@@ -109,17 +116,14 @@ class ImportantFieldsDialog(QDialog):
             QDialogButtonBox.StandardButton.Apply
             | QDialogButtonBox.StandardButton.Close
         )
-        self.buttons.button(QDialogButtonBox.StandardButton.Apply).setText(
-            "Aplicar"
-        )
+        aplicar = self.buttons.button(QDialogButtonBox.StandardButton.Apply)
+        aplicar.setText("Aplicar")
+        aplicar.setObjectName("primaryButton")
+        aplicar.setDefault(True)
         self.buttons.button(QDialogButtonBox.StandardButton.Close).setText(
             "Cerrar"
         )
-        self.buttons.button(
-            QDialogButtonBox.StandardButton.Apply
-        ).clicked.connect(
-            self._emit_selection
-        )
+        aplicar.clicked.connect(self._emit_selection)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
 

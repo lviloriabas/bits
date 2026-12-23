@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QComboBox,
+    QDialog,
+    QProgressBar,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -50,6 +52,7 @@ from app.gui.tokens import (
     RADIUS_CARD,
     RADIUS_CONTROL,
     SPACE_S,
+    SPACE_XS,
     WEIGHT_STRONG,
     TEMA_CLARO,
     TEMA_OSCURO,
@@ -336,6 +339,15 @@ QWidget {{
     font-family: {FONT_FAMILY};
     font-size: {FONT_BODY_PT}pt;
 }}
+QMessageBox QLabel#qt_msgbox_label, QMessageBox QLabel#qt_msgbox_informativelabel {{
+    padding: 4px 8px;
+}}
+QMessageBox QLabel#qt_msgbox_informativelabel {{
+    color: {c.TEXT_SECONDARY};
+}}
+QMessageBox QPushButton, QDialogButtonBox QPushButton {{
+    min-width: 68px;
+}}
 QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {{
     color: {c.TEXT_DISABLED};
 }}
@@ -356,6 +368,11 @@ QToolButton {{
     background-color: {c.PANE_CONTROL_BG};
     border: 1px solid {c.PANE_BORDER};
     border-radius: {TABLE_RADIUS}px;
+}}
+QToolButton#navigationButton {{
+    min-width: {CONTROL_BOX_H}px;
+    max-width: {CONTROL_BOX_H}px;
+    padding: 0;
 }}
 QToolButton#primaryButton {{
     min-height: {CONTROL_BOX_H}px;
@@ -592,7 +609,7 @@ QTimeEdit:hover::drop-down, QDateTimeEdit:hover::drop-down {{
 QGroupBox::title {{
     subcontrol-origin: border;
     subcontrol-position: top left;
-    left: 8px;
+    left: 18px;
     top: 5px;
     padding: 0;
     color: {c.PANE_TEXT};
@@ -629,6 +646,13 @@ QPlainTextEdit, QTextEdit, QListView, QListWidget, QTreeView, QTreeWidget {{
     selection-background-color: palette(highlight);
     selection-color: {on_accent};
     outline: 0;
+}}
+QListWidget#fleetList::item, QListWidget#fieldList::item {{
+    padding: 4px 8px;
+    border-radius: {RADIUS_CONTROL}px;
+}}
+QListWidget#fleetList::item:hover:!selected, QListWidget#fieldList::item:hover:!selected {{
+    background-color: {c.PANE_CONTROL_HOVER};
 }}
 QToolBar {{
     color: {c.PANE_TEXT};
@@ -841,6 +865,109 @@ def window_stylesheet(local_qss: str) -> str:
     if app is not None and app.property(_APPLICATION_THEME_PROPERTY):
         return local_qss
     return app_chrome_qss() + accent_button_qss() + local_qss
+
+
+def boton_busqueda(sentido: Qt.ArrowType) -> QToolButton:
+    """La navegación de coincidencias usa el mismo control que la paginación."""
+    nombre = ("Coincidencia anterior" if sentido == Qt.ArrowType.LeftArrow
+              else "Coincidencia siguiente")
+    boton = QToolButton()
+    boton.setObjectName("navigationButton")
+    boton.setArrowType(sentido)
+    boton.setAccessibleName(nombre)
+    boton.setToolTip(nombre)
+    boton.setEnabled(False)
+    return boton
+
+
+def mostrar_ventana(ventana: QWidget) -> None:
+    """Recupera también las ventanas minimizadas desde el estado maximizado."""
+    if ventana.isMinimized():
+        ventana.setWindowState(ventana.windowState() & ~Qt.WindowState.WindowMinimized)
+    ventana.show()
+    ventana.raise_()
+    ventana.activateWindow()
+
+
+class VentanaDeTrabajo(QDialog):
+    """Esc debe pasar por el mismo cierre que el marco de Windows."""
+
+    def keyPressEvent(self, evento) -> None:  # noqa: N802
+        if evento.key() == Qt.Key.Key_Escape:
+            evento.accept()
+            self.close()
+            return
+        super().keyPressEvent(evento)
+
+
+class BarraProgreso(QProgressBar):
+    """El valor real se publica de inmediato. Solo se interpola el trazo."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._avance = 0.0
+        self._movimiento = QVariantAnimation(self)
+        self._movimiento.setDuration(140)
+        self._movimiento.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._movimiento.valueChanged.connect(self._pintar_avance)
+        self.valueChanged.connect(self._actualizar_avance)
+
+    def _fraccion(self) -> float:
+        total = self.maximum() - self.minimum()
+        return max(0, self.value() - self.minimum()) / total if total else 0.0
+
+    def _actualizar_avance(self, _valor: int) -> None:
+        destino = self._fraccion()
+        self._movimiento.stop()
+        if (
+            not self.isVisible()
+            or destino <= self._avance
+            or (destino - self._avance) * self.width() < 2
+            or not self.style().styleHint(QStyle.StyleHint.SH_Widget_Animate)
+            or not QApplication.isEffectEnabled(Qt.UIEffect.UI_General)
+        ):
+            self._pintar_avance(destino)
+            return
+        self._movimiento.setStartValue(self._avance)
+        self._movimiento.setEndValue(destino)
+        self._movimiento.start()
+
+    def _pintar_avance(self, avance: float) -> None:
+        self._avance = avance
+        self.update()
+
+    def hideEvent(self, evento) -> None:  # noqa: N802
+        self._movimiento.stop()
+        self._avance = self._fraccion()
+        super().hideEvent(evento)
+
+    def paintEvent(self, evento) -> None:  # noqa: N802
+        if self.minimum() == self.maximum():
+            super().paintEvent(evento)
+            return
+        c = paleta()
+        pintor = QPainter(self)
+        pintor.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # El porcentaje queda fuera del relleno, legible con cualquier acento.
+        texto = self.text() if self.isTextVisible() else ""
+        ancho = self.width()
+        if texto:
+            pintor.setPen(QColor(c.PANE_TEXT if self.isEnabled() else c.TEXT_DISABLED))
+            pintor.drawText(self.rect(), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, texto)
+            ancho -= self.fontMetrics().horizontalAdvance("100%") + SPACE_S
+        if ancho <= 0:
+            return
+        pista = QRectF(0, (self.height() - SPACE_XS) / 2, ancho, SPACE_XS)
+        pintor.setPen(Qt.PenStyle.NoPen)
+        pintor.setBrush(QColor(c.STROKE_STRONG))
+        radio = SPACE_XS / 2
+        pintor.drawRoundedRect(pista, radio, radio)
+        animando = self._movimiento.state() == QVariantAnimation.State.Running
+        avance = self._avance if animando else self._fraccion()
+        if avance > 0:
+            pista.setWidth(min(ancho, max(SPACE_XS, ancho * avance)))
+            pintor.setBrush(self.palette().highlight())
+            pintor.drawRoundedRect(pista, radio, radio)
 
 
 class MultiSelectMenu(QMenu):

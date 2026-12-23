@@ -59,6 +59,7 @@ class NovedadesDialog(QDialog):
         self, novedades: Iterable[str], parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)
         self.setWindowTitle("Actualización instalada")
         self._cambios = [separar_cambio(linea) for linea in novedades]
         self._density = fit_to_screen(self, _ANCHO, _ALTO_MAXIMO)

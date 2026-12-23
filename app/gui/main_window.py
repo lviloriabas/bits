@@ -65,7 +65,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
-    QTextEdit,
+    QPlainTextEdit,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -131,6 +131,7 @@ from app.gui.tokens import (
     RADIUS_CARD,
     RADIUS_CONTROL,
     WEIGHT_STRONG,
+    SPACE_XS,
     blend,
     on_accent_text,
     paleta,
@@ -138,9 +139,12 @@ from app.gui.tokens import (
     tema,
 )
 from app.gui.widgets import (
+    BarraProgreso,
+    mostrar_ventana,
     ICON_SIZE,
     TABLE_RADIUS,
     ElidedLabel,
+    boton_busqueda,
     MultiSelectMenu,
     ZoomableScrollArea,
     ZoomOverlay,
@@ -199,7 +203,8 @@ _CONSULTA_ACTUALIZACION_MS = 30 * 60 * 1000
 # Cada cuanto se mira si esa consulta ya tiene respuesta.
 _RESPUESTA_ACTUALIZACION_MS = 500
 _ACTUALIZAR_TEXTO = "Hacer clic aquí para actualizar"
-_PISTA_BUSQUEDA = "La búsqueda abre cada coincidencia en la vista previa."
+_AYUDA_ENTRADA = "Se procesarán todas las páginas de los PDF seleccionados."
+_PISTA_BUSQUEDA = "Pulse Entrar para avanzar al siguiente resultado."
 _PREVIEW_EMPTY_MESSAGE = "Seleccione un archivo PDF para ver la vista previa"
 # Lo que se espera a un hilo despues de romperle el pool por debajo. Con el
 # pool roto la espera real es de milisegundos; el margen es para el hilo que
@@ -238,6 +243,8 @@ _TIMES_SCROLL_MIN_HEIGHT = 26
 # entren en dos columnas dentro de un escritorio lógico de 1280 px.
 _TEMPLATE_MIN_WIDTH = 200
 _COMPACT_TEMPLATE_MIN_WIDTH = 180
+
+
 def _preview_empty_html() -> str:
     """El rótulo de la vista previa vacía, en los tonos del tema de ahora.
 
@@ -287,7 +294,11 @@ _WINDOW_QSS_PLANTILLA = """
 QLabel#previewPlaceholder {{
     color: {TEXT_SECONDARY};
     background-color: transparent;
-    border: 1px solid {STROKE};
+    border: 0;
+}}
+QScrollArea#previewSurface {{
+    background-color: {PANE_SURFACE_BG};
+    border: 1px solid {PANE_BORDER};
     border-radius: {TABLE_RADIUS}px;
 }}
 QWidget#fileProgressPane {{
@@ -365,7 +376,7 @@ class ResultsTableWidget(QTableWidget):
         super().paintEvent(event)
         if self.rowCount() != 0:
             return
-        body = "Los resultados aparecerán aquí después de procesar."
+        body = "Procese los PDF para revisar las bitácoras."
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         area = self.viewport().rect().adjusted(24, 24, -24, -24)
@@ -637,6 +648,7 @@ class MainWindow(QMainWindow):
         # Alto que pide el reparto holgado. Hasta medirlo vale el umbral de
         # siempre, que es el que decide la densidad con la que se construye.
         self._roomy_minimum = QSize(0, COMPACT_HEIGHT)
+        self._roomy_pair = QSize(_PREFERRED_WIDTH, COMPACT_HEIGHT)
         # Mientras se mide el reparto compacto la ventana cambia de medidas
         # varias veces; los eventos de tamaño que eso provoca no deben
         # volver a entrar a decidir nada.
@@ -729,7 +741,7 @@ class MainWindow(QMainWindow):
         self._log_timer = QTimer(self)
         self._log_timer.setInterval(300)
         self._log_timer.timeout.connect(self._flush_log_buffer)
-        self._log_timer.start()
+        self._log_timer.setSingleShot(True)
 
         self._table_timer = QTimer(self)
         # Intervalo cero: cada tramo se ejecuta cuando la cola de eventos queda
@@ -801,7 +813,6 @@ class MainWindow(QMainWindow):
         self._resize_preview_timer.timeout.connect(self._render_preview_pixmap)
         self._responsive_timer = QTimer(self)
         self._responsive_timer.setSingleShot(True)
-        self._responsive_timer.setInterval(40)
         self._responsive_timer.timeout.connect(self._finish_resize_layout)
 
         self._bottom_splitter_adjusted = False
@@ -901,8 +912,7 @@ class MainWindow(QMainWindow):
         if self._closing or self._torn_down or self._actualizar_worker is not None:
             return
         self.btn_actualizar.setToolTip(
-            f"Hay {pendientes} cambio(s) nuevo(s) en el repositorio. Al hacer "
-            "clic se descargan con git pull y la aplicación se reinicia."
+            f"Cambios disponibles: {pendientes}. BITS se reiniciará al actualizar."
         )
         self.btn_actualizar.setVisible(pendientes > 0)
 
@@ -965,16 +975,21 @@ class MainWindow(QMainWindow):
         nota.setWordWrap(True)
         layout.addWidget(nota)
         botones = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        botones.button(QDialogButtonBox.StandardButton.Ok).setText("Aplicar y reiniciar")
+        aplicar = botones.button(QDialogButtonBox.StandardButton.Ok)
+        aplicar.setText("Aplicar y reiniciar")
+        aplicar.setObjectName("primaryButton")
         botones.button(QDialogButtonBox.StandardButton.Cancel).setText("Cancelar")
         botones.accepted.connect(cuadro.accept)
         botones.rejected.connect(cuadro.reject)
         layout.addWidget(botones)
-        if cuadro.exec() != QDialog.DialogCode.Accepted or self._running_workers():
+        aceptado = cuadro.exec() == QDialog.DialogCode.Accepted
+        elegida = selector.currentText()
+        cuadro.deleteLater()
+        if not aceptado or self._running_workers():
             return
         self.btn_actualizar.setEnabled(False)
         self.btn_rama.setEnabled(False)
-        worker = ActualizarWorker(SCRIPT_DIR, self, rama=selector.currentText())
+        worker = ActualizarWorker(SCRIPT_DIR, self, rama=elegida)
         worker.terminado.connect(self._on_actualizacion_terminada)
         self._actualizar_worker = worker
         worker.start()
@@ -1154,17 +1169,34 @@ class MainWindow(QMainWindow):
 
     def _apply_density(self, density: Density) -> None:
         """Pasa la ventana entera al juego de medidas ``density``."""
+        if self._density is density:
+            return
         self._density = density
         self._apply_density_stylesheet()
         margin = density.window_margin
         self._root_layout.setContentsMargins(margin, margin, margin, margin)
         self._root_layout.setSpacing(density.root_spacing)
         self._controls_grid.setSpacing(density.group_spacing)
+        self.content_splitter.setHandleWidth(density.group_spacing)
+        self.bottom_splitter.setHandleWidth(density.group_spacing)
         for entry in self._density_layouts:
             self._apply_layout_density(*entry)
         self.preview_scroll.setMinimumSize(
             density.preview_min_width, density.preview_min_height
         )
+        if self._measuring_layout:
+            # Antes de show(), updateGeometry no propaga el nuevo mínimo
+            # a través de los contenedores ocultos del visor.
+            padre = self.preview_scroll.parentWidget()
+            while padre is not self.content_splitter:
+                padre.layout().invalidate()
+                padre.updateGeometry()
+                padre = padre.parentWidget()
+            self.content_splitter.updateGeometry()
+            self.export_options.partes_control.layout().invalidate()
+            self.export_options.partes_control.updateGeometry()
+            self.export_options.layout().invalidate()
+            self.export_options.updateGeometry()
         self.template_combo.setMinimumWidth(
             _COMPACT_TEMPLATE_MIN_WIDTH
             if density.compact
@@ -1178,6 +1210,7 @@ class MainWindow(QMainWindow):
             else CONTROL_HEIGHT
         )
         self.time_summary.fijar_alto(summary_height)
+        self.estimate_label.setFixedHeight(summary_height)
         self.tema_toggle.setFixedWidth(summary_height)
         self.times_scroll.setMaximumHeight(density.bottom_pane_height)
         self.times_pane.setMinimumWidth(self._times_pane_min_width())
@@ -1190,37 +1223,22 @@ class MainWindow(QMainWindow):
             self._set_row_name(row, label.toolTip())
 
     def _refresh_minimum_size(self) -> None:
-        """Mide los tres números que gobiernan el reparto y fija el suelo.
+        """Mide ambos repartos con la fuente y las dos densidades del equipo.
 
-        Se miden en vez de escribirse porque dependen de la tipografía del
-        sistema y del escalado de Windows, que no se conocen hasta que la
-        aplicación corre en el equipo:
-
-        * el mínimo con las medidas compactas apiladas, que es el suelo al
-          que se puede encoger la ventana. Qt le pondría como mínimo el del
-          reparto que tenga montado, y con las medidas holgadas eso son 905
-          px de alto: la ventana no se dejaba arrastrar por debajo y nunca
-          llegaba al alto en el que tenía que apretarse, así que quien la
-          abría en un monitor grande no podía ponerla en media pantalla. El
-          mínimo explícito manda sobre el del reparto y de apretarla a
-          tiempo se encarga ``_update_responsive_layout``.
-        * el ancho a partir del cual el reparto en dos columnas cabe.
-        * el alto que pide el reparto holgado, que es el umbral por debajo
-          del cual hay que apretarse. Antes ese umbral era un número escrito
-          a mano (820 px) y se quedaba corto: entre 860 y 980 px de alto la
-          ventana usaba medidas holgadas que no caben, y el layout, sin
-          sitio, encogía los cuadros por debajo de su mínimo. Ahí es donde
-          «Salidas» aparecía con las casillas montadas unas sobre otras y el
-          botón de matrículas fuera de su marco.
+        La primera medición usa la hoja ya instalada. Así solo cambiamos
+        de estilo para medir la otra densidad y para restaurar la inicial.
         """
         density = self._density
         self._measuring_layout = True
         try:
-            self._apply_density(ROOMY)
-            roomy = self._layout_minimum(1)
-            self._apply_density(COMPACT)
-            stacked = self._layout_minimum(1)
-            side_by_side = self._layout_minimum(2)
+            for modo in (density, ROOMY if density.compact else COMPACT):
+                self._apply_density(modo)
+                if modo is ROOMY:
+                    roomy = self._layout_minimum(1)
+                    self._roomy_pair = self._layout_minimum(2)
+                else:
+                    stacked = self._layout_minimum(1)
+                    side_by_side = self._layout_minimum(2)
             self._apply_density(density)
         finally:
             self._measuring_layout = False
@@ -1298,9 +1316,14 @@ class MainWindow(QMainWindow):
         """
         if self._measuring_layout:
             return
-        density = density_for(
-            self.height(), self._density, self._roomy_minimum.height()
-        )
+        # La altura útil depende de si las dos secciones caben en paralelo.
+        # Un ancho intermedio admite las dos compactas, pero no las holgadas.
+        ancho = self.width()
+        par = ancho >= self._roomy_pair.width()
+        minimo = self._roomy_pair if par else self._roomy_minimum
+        density = density_for(self.height(), self._density, minimo.height())
+        if ancho < minimo.width() or (not par and ancho >= self._two_column_width):
+            density = COMPACT
         if density is not self._density:
             self._apply_density(density)
         self._apply_controls_columns(self._controls_columns_for(self.width()))
@@ -1396,7 +1419,8 @@ class MainWindow(QMainWindow):
         sola columna en un monitor ancho dejaba casi toda cada fila vacía y
         le quitaba ese alto al visor, aunque ambos cuadros cabían en paralelo.
         """
-        return 2 if width >= self._two_column_width else 1
+        limite = self._two_column_width if self._density.compact else self._roomy_pair.width()
+        return 2 if width >= limite else 1
 
     def _button_text_color(self) -> QColor:
         """Color con el que el estilo escribe el texto de los botones.
@@ -1413,7 +1437,7 @@ class MainWindow(QMainWindow):
         grid.setContentsMargins(8, 5, 8, 5)
         grid.setColumnStretch(1, 1)
         grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(6)
+        grid.setVerticalSpacing(SPACE_XS)
         self._register_density_layout(grid, stacked=True)
 
         grid.addWidget(QLabel("Archivos:"), 0, 0)
@@ -1424,7 +1448,7 @@ class MainWindow(QMainWindow):
         self.input_edit.setAccessibleName("Archivos seleccionados")
         grid.addWidget(self.input_edit, 0, 1)
 
-        btn_pick = QPushButton("Seleccionar…")
+        btn_pick = QPushButton("Elegir PDF…")
         btn_pick.setToolTip("Elegir uno o varios PDF de cualquier carpeta")
         btn_pick.clicked.connect(self._browse_pdfs)
         grid.addWidget(btn_pick, 0, 2)
@@ -1523,8 +1547,9 @@ class MainWindow(QMainWindow):
             )
         grid.addWidget(self.template_actions_button, 1, 3)
 
-        self.estimate_label = ElidedLabel(
-            "Seleccione los archivos PDF que desea procesar."
+        self.estimate_label = ElidedLabel(_AYUDA_ENTRADA)
+        self.estimate_label.setFixedHeight(
+            CONTROL_HEIGHT_COMPACT if self._density.compact else CONTROL_HEIGHT
         )
         pintar_del_tema(
             self.estimate_label, lambda: f"color: {paleta().TEXT_SECONDARY};"
@@ -1683,9 +1708,7 @@ class MainWindow(QMainWindow):
             self._airvault_window = ventana
             if self._airvault_corrida is not None:
                 ventana.fijar_corrida(self._airvault_corrida)
-        ventana.show()
-        ventana.raise_()
-        ventana.activateWindow()
+        mostrar_ventana(ventana)
 
     def _open_web_reports(self) -> None:
         """Abre la consulta de limpieza de Log Page Audit."""
@@ -1696,9 +1719,7 @@ class MainWindow(QMainWindow):
             ventana = WebReportsWindow(SCRIPT_DIR)
             ventana.setWindowIcon(self.windowIcon())
             self._web_reports_window = ventana
-        ventana.show()
-        ventana.raise_()
-        ventana.activateWindow()
+        mostrar_ventana(ventana)
 
     def _al_avanzar_airvault(self, paso: str, estado: str) -> None:
         """Lleva a la línea de pasos lo que ocurre en AirVault.
@@ -1761,7 +1782,7 @@ class MainWindow(QMainWindow):
         self.btn_actualizar.hide()
         row.addWidget(self.btn_actualizar)
 
-        self.progress = QProgressBar()
+        self.progress = BarraProgreso()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         row.addWidget(self.progress, 1)
@@ -1782,7 +1803,6 @@ class MainWindow(QMainWindow):
         self.time_dividers = self.time_summary.separadores
         row.addWidget(self.time_summary)
         self.btn_process = QPushButton("Procesar")
-        self.btn_process.setDefault(True)
         self.btn_process.clicked.connect(self._start_processing)
 
         actions_menu = QMenu(self)
@@ -1873,6 +1893,7 @@ class MainWindow(QMainWindow):
 
     def _build_splitter(self) -> QSplitter:
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(self._density.group_spacing)
 
         preview_widget = QWidget()
         preview_layout = QVBoxLayout(preview_widget)
@@ -1883,14 +1904,13 @@ class MainWindow(QMainWindow):
         self.preview_label.setObjectName("previewPlaceholder")
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_label.setWordWrap(True)
-        self.preview_label.setMinimumSize(
-            self._density.preview_min_width, self._density.preview_min_height
-        )
+        self.preview_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.preview_label.setAccessibleName("Vista previa de la página")
 
         self.preview_scroll = ZoomableScrollArea()
+        self.preview_scroll.setObjectName("previewSurface")
         self.preview_scroll.set_zoom_callback(self._zoom_preview)
-        self.preview_scroll.setWidgetResizable(False)
+        self.preview_scroll.setWidgetResizable(True)
         self.preview_scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_scroll.setMinimumSize(
             self._density.preview_min_width, self._density.preview_min_height
@@ -1903,6 +1923,7 @@ class MainWindow(QMainWindow):
         nav = QHBoxLayout(self.preview_pagination)
         nav.setContentsMargins(0, 0, 0, 0)
         self.btn_prev = QToolButton()
+        self.btn_prev.setObjectName("navigationButton")
         self.btn_prev.setArrowType(Qt.ArrowType.LeftArrow)
         self.btn_prev.setToolTip("Página anterior (flecha izquierda)")
         self.btn_prev.setAccessibleName("Página anterior")
@@ -1910,6 +1931,7 @@ class MainWindow(QMainWindow):
         self.btn_prev.setEnabled(False)
         self.btn_prev.clicked.connect(self._prev_page)
         self.btn_next = QToolButton()
+        self.btn_next.setObjectName("navigationButton")
         self.btn_next.setArrowType(Qt.ArrowType.RightArrow)
         self.btn_next.setToolTip("Página siguiente (flecha derecha)")
         self.btn_next.setAccessibleName("Página siguiente")
@@ -1929,7 +1951,7 @@ class MainWindow(QMainWindow):
         self.preview_file_label.setAccessibleName(
             "Archivo PDF activo en la vista previa"
         )
-        self.preview_file_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.preview_file_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.page_edit = QLineEdit()
         self.page_edit.setValidator(QIntValidator(1, 1, self.page_edit))
         self.page_edit.setToolTip(
@@ -2053,7 +2075,12 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().setSectionsClickable(True)
         self.table.horizontalHeader().setHighlightSections(False)
         self.table.horizontalHeader().setSectionsMovable(False)
-        self.table.horizontalHeader().setFixedHeight(30)
+        cabecera = self.table.horizontalHeader()
+        cabecera.setFixedHeight(30)
+        cabecera.hide()
+        cabecera.sectionCountChanged.connect(
+            lambda _antes, ahora: cabecera.setVisible(ahora > 0)
+        )
         self.table_sort = ColumnSortController(self.table)
         self.table.cellDoubleClicked.connect(self._jump_to_page)
 
@@ -2121,9 +2148,11 @@ class MainWindow(QMainWindow):
 
     def _build_bottom_splitter(self) -> QSplitter:
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(self._density.group_spacing)
         splitter.setChildrenCollapsible(False)
 
-        self.log_view = QTextEdit()
+        self.log_view = QPlainTextEdit()
+        self.log_view.document().setDocumentMargin(8)
         self.log_view.setReadOnly(True)
         self.log_view.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
@@ -2176,7 +2205,7 @@ class MainWindow(QMainWindow):
         times_layout.addWidget(self.times_scroll, 1)
 
         self.empty_times_label = QLabel(
-            "El progreso de cada archivo aparecerá aquí."
+            "En espera de procesamiento."
         )
         self.empty_times_label.setObjectName("fileProgressEmpty")
         self.empty_times_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2212,7 +2241,6 @@ class MainWindow(QMainWindow):
         )
         half = available // 2
         self.bottom_splitter.setSizes([half, available - half])
-        self._resize_preview_placeholder()
 
     def _times_pane_min_width(self) -> int:
         """Ancho de una fila completa del panel de avance, con sus márgenes."""
@@ -2453,20 +2481,22 @@ class MainWindow(QMainWindow):
         self._log_buffer.append(line)
         if len(self._log_buffer) >= 500:
             self._flush_log_buffer()
+        elif not self._log_timer.isActive():
+            self._log_timer.start()
 
     def _flush_log_buffer(self) -> None:
         if not self._log_buffer:
             return
         batch = self._log_buffer
         self._log_buffer = []
-        self.log_view.setUpdatesEnabled(False)
-        try:
-            for line in batch:
-                self.log_view.append(line)
-        finally:
-            self.log_view.setUpdatesEnabled(True)
-            scrollbar = self.log_view.verticalScrollBar()
-            scrollbar.setValue(scrollbar.maximum())
+        self._log_timer.stop()
+        # Una sola inserción de texto plano evita interpretar nombres como
+        # HTML. Quien consulta mensajes antiguos conserva su posición.
+        barra = self.log_view.verticalScrollBar()
+        al_final = barra.value() == barra.maximum()
+        self.log_view.appendPlainText("\n".join(batch))
+        if al_final:
+            barra.setValue(barra.maximum())
 
     # ── Entrada y estimación ────────────────────────────────────────────
 
@@ -2488,7 +2518,7 @@ class MainWindow(QMainWindow):
         )
         self._set_input_paths(pdfs)
         if pdfs:
-            logger.info(f"Entrada por defecto: {len(pdfs)} archivo(s) de {folder}")
+            logger.info(f"PDF detectados en la entrada: {len(pdfs)}")
 
     def _set_input_paths(self, paths: list[Path]) -> None:
         self._pdf_paths = []
@@ -2548,26 +2578,11 @@ class MainWindow(QMainWindow):
         else:
             self.preview_label.setTextFormat(Qt.TextFormat.PlainText)
             self.preview_label.setText(text)
-        # Al mostrar una página se fija el tamaño del QLabel al de la imagen.
-        # Hay que quitar ese límite antes de volver al estado de texto, o el
-        # mensaje puede quedar en un recuadro pequeño o con el tamaño de la
-        # página anterior.
-        self.preview_label.setMaximumSize(QSize(16777215, 16777215))
-        viewport_size = self.preview_scroll.viewport().size()
-        if viewport_size.width() > 0 and viewport_size.height() > 0:
-            self.preview_label.setFixedSize(viewport_size)
-        else:
-            self.preview_label.setMinimumSize(
-                self._density.preview_min_width, self._density.preview_min_height
-            )
-
-    def _resize_preview_placeholder(self) -> None:
-        """Mantiene el mensaje del visor al tamaño disponible al redimensionar."""
-        if self._preview_source_pixmap is not None or not self.preview_label.text():
-            return
-        viewport_size = self.preview_scroll.viewport().size()
-        if viewport_size.width() > 0 and viewport_size.height() > 0:
-            self.preview_label.setFixedSize(viewport_size)
+        # Sin imagen el texto sigue al área visible, incluso cuando solo
+        # se arrastra el separador. La página recupera su tamaño al pintarse.
+        self.preview_label.setMinimumSize(0, 0)
+        self.preview_label.setMaximumSize(16777215, 16777215)
+        self.preview_scroll.setWidgetResizable(True)
 
     @staticmethod
     def _document_key(path: Path) -> str:
@@ -2715,7 +2730,7 @@ class MainWindow(QMainWindow):
     def _open_fleet_editor(self) -> None:
         dialog = FleetEditorDialog(FleetStore(SCRIPT_DIR / FLEET_FILENAME), self)
         if dialog.exec():
-            logger.info(f"Lista de flota actualizada: {SCRIPT_DIR / FLEET_FILENAME}")
+            logger.info("Lista de flota actualizada")
 
     def _open_important_fields(self) -> None:
         columns = self._table_columns or self._columns_for_template_preview()
@@ -2924,10 +2939,12 @@ class MainWindow(QMainWindow):
         n = len(self._pdf_paths)
         if not n:
             self.input_edit.setText("")
+            self.input_edit.setToolTip("Archivos PDF que se van a procesar")
             return
         names = ", ".join(p.name for p in self._pdf_paths)
         self.input_edit.setText(names)
-        self.input_edit.setToolTip("\n".join(str(p) for p in self._pdf_paths))
+        self.input_edit.setCursorPosition(0)
+        self.input_edit.setToolTip("\n".join(p.name for p in self._pdf_paths))
 
     def _page_range(self) -> PageRange:
         """La interfaz procesa siempre el batch completo."""
@@ -2966,17 +2983,15 @@ class MainWindow(QMainWindow):
             file_count = len(slices)
             file_unit = "archivo" if file_count == 1 else "archivos"
             self.estimate_label.setText(
-                f"Tiempo estimado: {formato_reloj(seconds)} · "
-                f"{pages} {page_unit} · {file_count} {file_unit}"
+                f"{file_count} {file_unit}, {pages} {page_unit} - "
+                f"Tiempo estimado: {formato_reloj(seconds)}"
             )
         elif slices:
             self.estimate_label.setText("Estimación no disponible")
         elif self._pdf_paths:
             self.estimate_label.setText("La entrada no contiene páginas")
         else:
-            self.estimate_label.setText(
-                "Seleccione los archivos PDF que desea procesar."
-            )
+            self.estimate_label.setText(_AYUDA_ENTRADA)
 
     # ── Acciones ────────────────────────────────────────────────────────
 
@@ -2997,7 +3012,7 @@ class MainWindow(QMainWindow):
         )
         if paths:
             self._set_input_paths([Path(p) for p in paths])
-            logger.info(f"Entrada seleccionada: {len(paths)} archivo(s)")
+            logger.info(f"PDF seleccionados: {len(paths)}")
 
     def _browse_template(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -3008,7 +3023,7 @@ class MainWindow(QMainWindow):
             self._template_path = Path(path)
             self.template_combo.addItem(Path(path).stem, str(path))
             self.template_combo.setCurrentIndex(self.template_combo.count() - 1)
-            logger.info(f"Plantilla seleccionada: {path}")
+            logger.info(f"Plantilla seleccionada: {Path(path).name}")
 
     def _open_ruta_remota(self) -> None:
         """Abre el cuadro de la ruta remota y aplica lo que se guarde."""
@@ -3091,8 +3106,8 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.warning(
             self,
             "Confirmar vaciado",
-            f"Se moverán {len(files)} archivo(s) de input/ a la "
-            "Papelera de reciclaje.\n\n¿Desea continuar?",
+            f"¿Desea mover a la Papelera los archivos de entrada ({len(files)})?\n\n"
+            "Los archivos procesados se conservarán.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -3112,14 +3127,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Vaciado incompleto",
-                f"Se movieron {len(moved)} de {len(files)} archivo(s).\n\n"
+                f"Se movieron {len(moved)} de {len(files)} archivos.\n\n"
                 "No se pudieron mover:\n" + details,
             )
         else:
             QMessageBox.information(
                 self,
                 "Vaciado completado",
-                f"{len(moved)} archivo(s) movido(s) a la Papelera de reciclaje.",
+                f"Archivos enviados a la Papelera: {len(moved)}.",
             )
 
     def _clear_output_folder(self) -> None:
@@ -3160,9 +3175,8 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.warning(
             self,
             "Confirmar vaciado",
-            f"Se moverán {len(contents)} elemento(s) de output/ a la "
-            "Papelera de reciclaje. Esto incluye todas las ejecuciones "
-            "exportadas.\n\n¿Desea continuar?",
+            f"¿Desea mover a la Papelera el contenido de la carpeta de salida "
+            f"({len(contents)})?\n\nSe incluyen todas las ejecuciones exportadas.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -3185,15 +3199,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Vaciado incompleto",
-                f"Se movieron {len(moved)} de {len(contents)} elemento(s).\n\n"
+                f"Se movieron {len(moved)} de {len(contents)} elementos.\n\n"
                 "No se pudieron mover:\n" + details,
             )
         else:
             QMessageBox.information(
                 self,
                 "Vaciado completado",
-                f"{len(moved)} elemento(s) de output/ movido(s) a la "
-                "Papelera de reciclaje.",
+                f"Elementos enviados a la Papelera: {len(moved)}.",
             )
 
     def _open_template_editor(self) -> None:
@@ -3239,9 +3252,7 @@ class MainWindow(QMainWindow):
             # El historial se rehace al mostrarse; que lo haga sobre la
             # carpeta que manda ahora, por si la ruta remota cambió.
             self._csv_viewer.set_start_folder(salida)
-        self._csv_viewer.show()
-        self._csv_viewer.raise_()
-        self._csv_viewer.activateWindow()
+        mostrar_ventana(self._csv_viewer)
 
     def _separator_value(self) -> list[str] | None:
         """Devuelve las claves para generar_pdfs según las casillas."""
@@ -3891,7 +3902,8 @@ class MainWindow(QMainWindow):
         )
         self._set_time_summary(0.0, estimate, estimate)
 
-        logger.info(
+        logger.info(f"Procesando PDF. Archivos: {len(resolved)}, páginas: {self._total_global}.")
+        logger.debug(
             f"Iniciando procesamiento: {len(resolved)} archivo(s), "
             f"{self._total_global} página(s) ({self._page_range().label()}), "
             f"200 DPI base / hasta 600 DPI en fechas por PDF, "
@@ -5023,7 +5035,7 @@ class MainWindow(QMainWindow):
         row.setSpacing(8)
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(
-            "Buscar bitácora, matrícula, archivo o página"
+            "Buscar bitácora, matrícula o archivo"
         )
         self.search_edit.setMinimumWidth(280)
         self.search_edit.setMaximumWidth(420)
@@ -5041,14 +5053,10 @@ class MainWindow(QMainWindow):
         )
         self.search_button.clicked.connect(self._buscar_en_la_tabla)
         row.addWidget(self.search_button)
-        self.search_prev = QPushButton("‹")
-        self.search_prev.setToolTip("Coincidencia anterior")
-        self.search_prev.setEnabled(False)
+        self.search_prev = boton_busqueda(Qt.ArrowType.LeftArrow)
         self.search_prev.clicked.connect(lambda: self._mover_busqueda(-1))
         row.addWidget(self.search_prev)
-        self.search_next = QPushButton("›")
-        self.search_next.setToolTip("Coincidencia siguiente")
-        self.search_next.setEnabled(False)
+        self.search_next = boton_busqueda(Qt.ArrowType.RightArrow)
         self.search_next.clicked.connect(lambda: self._mover_busqueda(1))
         row.addWidget(self.search_next)
         # La pista es una frase larga, y un QLabel pide de ancho mínimo la
@@ -5228,7 +5236,7 @@ class MainWindow(QMainWindow):
         if has_pdf:
             context = (
                 f"Archivo {index + 1} de {len(self._preview_documents)}: "
-                f"{pdf_text} · Página {self._preview_page} de "
+                f"{pdf_text} - Página {self._preview_page} de "
                 f"{self._preview_total}"
             )
         else:
@@ -5423,6 +5431,7 @@ class MainWindow(QMainWindow):
         pixmap = source.scaledToHeight(
             target_height, Qt.TransformationMode.SmoothTransformation
         )
+        self.preview_scroll.setWidgetResizable(False)
         self.preview_label.setPixmap(pixmap)
         self.preview_label.setFixedSize(pixmap.size())
         self._update_preview_zoom_controls()
@@ -5466,9 +5475,7 @@ class MainWindow(QMainWindow):
         if not self._shown_once:
             self._shown_once = True
         self._update_responsive_layout()
-        QTimer.singleShot(0, self._balance_bottom_splitter)
-        QTimer.singleShot(0, self._balance_content_splitter)
-        QTimer.singleShot(0, self._resize_preview_placeholder)
+        self._responsive_timer.start(0)
 
     def resizeEvent(self, event) -> None:
         """Reajusta la vista también cuando cambia el tamaño de la ventana.
@@ -5480,18 +5487,14 @@ class MainWindow(QMainWindow):
         """
         super().resizeEvent(event)
         self._update_responsive_layout()
-        self._responsive_timer.start()
+        self._responsive_timer.start(40)
         if self._preview_source_pixmap is not None:
             self._resize_preview_timer.start()
-        else:
-            self._resize_preview_placeholder()
 
     def _finish_resize_layout(self) -> None:
         """Equilibra una sola vez al terminar una ráfaga de redimensionado."""
         self._balance_bottom_splitter()
         self._balance_content_splitter()
-        if self._preview_source_pixmap is None:
-            self._resize_preview_placeholder()
 
     # ── Cierre ──────────────────────────────────────────────────────────
 
@@ -5556,8 +5559,7 @@ class MainWindow(QMainWindow):
                 and self._hay_paginas_en_curso()
                 and self._confirmar_corte(
                     "Cerrar a la fuerza",
-                    "El programa esta esperando a que terminen las paginas en "
-                    "curso para cerrarse sin perderlas.",
+                    "BITS está esperando a que termine la lectura.",
                 )
             ):
                 self._cortar_trabajo_en_curso()
@@ -5645,10 +5647,8 @@ class MainWindow(QMainWindow):
             self,
             titulo,
             f"{situacion}\n\n"
-            "Si prefiere no esperar, se puede cortar ahora mismo. Las "
-            "paginas que estaban leyendose en ese momento se pierden; las "
-            "que ya estaban leidas se conservan.\n\n"
-            "¿Desea cortar?",
+            "Se perderán las páginas en curso. Las ya leídas se conservarán.\n\n"
+            "¿Desea detener el proceso ahora?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -5682,7 +5682,8 @@ class MainWindow(QMainWindow):
         """Pide la parada del trabajo en curso y espera sin congelar la GUI."""
         if not self._closing:
             self._closing = True
-            logger.info(
+            logger.info("Cerrando BITS al terminar las tareas pendientes…")
+            logger.debug(
                 "Cierre solicitado: {} tarea(s) en curso ({})",
                 len(running), ", ".join(type(worker).__name__ for worker in running),
             )

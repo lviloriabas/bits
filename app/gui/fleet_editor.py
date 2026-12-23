@@ -54,6 +54,7 @@ class FleetEditorDialog(QDialog):
 
     def __init__(self, store: FleetStore, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)
         self.store = store
         self.setWindowTitle("Lista de flota")
         self._density = fit_to_screen(self, 430, 440)
@@ -78,8 +79,7 @@ class FleetEditorDialog(QDialog):
         layout.setContentsMargins(margin, margin, margin, margin)
         layout.setSpacing(SPACE_S)
         intro = QLabel(
-            "Mantenga aquí todas las matrículas de la flota. Si falta una, "
-            "la lectura puede asignarse al avión equivocado."
+            "Escriba una matrícula para filtrar la lista o agregar un avión."
         )
         intro.setWordWrap(True)
         intro.setObjectName("fleetReminder")
@@ -90,18 +90,26 @@ class FleetEditorDialog(QDialog):
         self.entry = QLineEdit()
         self.entry.setPlaceholderText("Matrícula, por ejemplo HP-1234CMP")
         self.entry.textChanged.connect(self._filter_values)
-        self.entry.returnPressed.connect(self._add_value)
         add_row.addWidget(self.entry, 1)
         add = QPushButton("Agregar")
+        # Entrar desde la matrícula agrega una sola vez y mantiene la
+        # edición abierta. Guardar debe requerir su propia activación.
+        add.setDefault(True)
         add.clicked.connect(self._add_value)
         add_row.addWidget(add)
         layout.addLayout(add_row)
 
         self.values = QListWidget()
+        self.values.setUniformItemSizes(True)
+        self.values.setObjectName("fleetList")
         self.values.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         layout.addWidget(self.values, 1)
 
         self.remove_button = QPushButton("Quitar seleccionadas")
+        self.remove_button.setEnabled(False)
+        self.values.itemSelectionChanged.connect(
+            lambda: self.remove_button.setEnabled(bool(self.values.selectedItems()))
+        )
         self.remove_button.clicked.connect(self._remove_selected)
 
         self.buttons = QDialogButtonBox(
@@ -114,6 +122,7 @@ class FleetEditorDialog(QDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
             "Cancelar"
         )
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("primaryButton")
         self.buttons.accepted.connect(self._save_and_accept)
         self.buttons.rejected.connect(self.reject)
 

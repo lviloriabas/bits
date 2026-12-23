@@ -416,6 +416,7 @@ class EditorWindow(QMainWindow):
         ):
             boton = toolbar.widgetForAction(accion)
             boton.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            boton.setObjectName("navigationButton")
             boton.setArrowType(flecha)
             boton.setAccessibleName(accion.text())
 
@@ -433,7 +434,7 @@ class EditorWindow(QMainWindow):
         act_del.setToolTip("Quitar el campo seleccionado (Supr)")
         act_del.triggered.connect(self._delete_selected)
 
-        self.page_label = QLabel("Página 0 de 0")
+        self.page_label = QLabel("Sin PDF")
         toolbar.addWidget(self.page_label)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -497,9 +498,8 @@ class EditorWindow(QMainWindow):
         layout.setSpacing(SPACE_S)
 
         hint = QLabel(
-            "Seleccione un campo y dibuje un rectángulo sobre el dato.\n"
-            "Dibújelo de nuevo para moverlo; Supr lo quita. "
-            "✓ indica que ya está colocado."
+            "Elija un campo y marque su área en el PDF. "
+            "Vuelva a dibujarla para moverla o pulse Supr para quitarla."
         )
         hint.setWordWrap(True)
         pintar_del_tema(
@@ -509,10 +509,11 @@ class EditorWindow(QMainWindow):
 
         layout.addWidget(QLabel("Campos de la plantilla"))
         self.field_list = QListWidget()
+        self.field_list.setObjectName("fieldList")
         self.field_list.currentItemChanged.connect(self._on_list_select)
         layout.addWidget(self.field_list, stretch=2)
 
-        layout.addWidget(QLabel("Campo seleccionado:"))
+        layout.addWidget(QLabel("Campo seleccionado"))
         self.info_label = QLabel("Ninguno")
         self.info_label.setWordWrap(True)
         self.info_label.setTextInteractionFlags(
