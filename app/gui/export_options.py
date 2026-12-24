@@ -55,7 +55,8 @@ class ExportOptionsGroup(QGroupBox):
         grid.setContentsMargins(SPACE_S, 5, SPACE_S, 5)
         grid.setHorizontalSpacing(SPACE_S)
         grid.setVerticalSpacing(SPACE_XS)
-        grid.addWidget(QLabel("Formato:"), 0, 0)
+        formato = QLabel("Formato:")
+        grid.addWidget(formato, 0, 0)
         self.output_mode_combo = QComboBox()
         self.output_mode_combo.addItem("Un solo PDF", True)
         self.output_mode_combo.addItem("Varios PDF", False)
@@ -71,7 +72,8 @@ class ExportOptionsGroup(QGroupBox):
         # dos veces; al final del constructor se ajusta una sola vez.
         recordar(SALIDA, "formato", self.output_mode_combo)
         grid.addWidget(self.output_mode_combo, 0, 1)
-        grid.addWidget(QLabel("Fecha:"), 0, 2)
+        formato.setBuddy(self.output_mode_combo)
+        fecha = QLabel("Fecha:" if compact else "Fecha del CSV:")
         self.csv_date_mode_combo = QComboBox()
         # «Fin de mes» va primero porque es lo que se elige casi siempre: es
         # la fecha con la que se indexa, y el día exacto solo hace falta
@@ -108,8 +110,8 @@ class ExportOptionsGroup(QGroupBox):
         self.csv_date_mode_combo.currentIndexChanged.connect(
             self._guardar_csv_date_mode
         )
-        grid.addWidget(self.csv_date_mode_combo, 0, 3)
 
+        fecha.setBuddy(self.csv_date_mode_combo)
         self.separation_menu = MultiSelectMenu(self)
         self.matricula_check = self._checkable_action(
             "separar_matricula",
@@ -132,7 +134,7 @@ class ExportOptionsGroup(QGroupBox):
             "Genera errores.pdf con las páginas que requieren revisión manual.",
         )
         self.separation_button = QToolButton()
-        self.separation_button.setText("Separación")
+        self.separation_button.setText("Separación" if compact else "Secciones PDF")
         self.separation_button.setToolTip(
             "Elegir cómo se separan los PDF y qué apartados adicionales salen."
         )
@@ -165,11 +167,12 @@ class ExportOptionsGroup(QGroupBox):
             # En el visor CSV la tabla necesita el alto de las otras filas.
             grid.setColumnStretch(1, 1)
             grid.setColumnStretch(3, 1)
+            grid.addWidget(fecha, 0, 2)
+            grid.addWidget(self.csv_date_mode_combo, 0, 3)
             grid.addWidget(self.separation_button, 0, 4)
             grid.addWidget(self.partes_check, 0, 5)
             grid.addWidget(self.partes_control, 0, 6)
         else:
-            # El mismo eje para fecha, tamaño de las partes y destino.
             # Qt reserva sitio para un icono y hasta catorce caracteres
             # anchos aunque las opciones sean cortas y solo lleven texto.
             for combo in (self.output_mode_combo, self.csv_date_mode_combo):
@@ -179,11 +182,13 @@ class ExportOptionsGroup(QGroupBox):
                 ancho = max(combo.fontMetrics().horizontalAdvance(combo.itemText(i))
                             for i in range(combo.count()))
                 combo.setMinimumWidth(ancho + 44)
-            for columna in range(4):
+            for columna in range(1, 4):
                 grid.setColumnStretch(columna, 1)
             self.separation_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            grid.addWidget(self.separation_button, 1, 0)
-            grid.addWidget(self.partes_check, 1, 2)
+            grid.addWidget(self.separation_button, 0, 2)
+            grid.addWidget(fecha, 1, 0)
+            grid.addWidget(self.csv_date_mode_combo, 1, 1)
+            grid.addWidget(self.partes_check, 1, 2, Qt.AlignmentFlag.AlignRight)
             grid.addWidget(self.partes_control, 1, 3)
 
         self.output_mode_combo.currentIndexChanged.connect(self._sync_parts)

@@ -1616,11 +1616,12 @@ class MainWindow(QMainWindow):
         )
         important_fields_action.triggered.connect(self._open_important_fields)
         self.view_button = QToolButton()
-        self.view_button.setText("Campos")
+        self.view_button.setText("Vista previa")
         configure_menu_button(self.view_button, view_menu)
         self.view_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.view_button.setToolTip("Elegir qué campos se muestran en la vista previa.")
-        layout.addWidget(self.view_button, 1, 1)
+        layout.addWidget(self.view_button, 0, 3)
+        QWidget.setTabOrder(group.separation_button, self.view_button)
 
         self.fleet_check = QCheckBox("Verificar matrículas")
         self.fleet_check.setChecked(True)
@@ -1633,7 +1634,6 @@ class MainWindow(QMainWindow):
         # lista) la encuentra apagada en el siguiente arranque.
         recordar(PRINCIPAL, "verificar_matriculas", self.fleet_check)
         layout.addWidget(self.fleet_check, 2, 0)
-        layout.setColumnMinimumWidth(1, self.fleet_check.sizeHint().width())
         fleet_button = QPushButton("Editar flota…")
         fleet_button.setToolTip(
             "Abre la lista de matrículas de la flota. Debe estar al día con "

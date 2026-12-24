@@ -123,7 +123,7 @@ def test_las_salidas_arrancan_en_un_pdf_por_matricula_con_discrepancias(
         etiqueta.text() for etiqueta in options.findChildren(QLabel)
     }
     assert "Formato:" in etiquetas
-    assert "Fecha:" in etiquetas
+    assert "Fecha del CSV:" in etiquetas
     assert "PDF:" not in etiquetas
     assert options.un_solo_pdf()
     assert options.csv_date_mode_combo.itemText(0) == "Fin de mes"
@@ -146,8 +146,11 @@ def test_las_salidas_arrancan_en_un_pdf_por_matricula_con_discrepancias(
     assert options.partes_spin.parentWidget() is options.partes_control
     options.resize(640, options.sizeHint().height())
     options.layout().activate()
-    assert options.partes_control.geometry().left() == options.csv_date_mode_combo.x()
-    assert options.partes_control.geometry().right() == options.csv_date_mode_combo.geometry().right()
+    assert options.output_mode_combo.x() == options.csv_date_mode_combo.x()
+    assert options.output_mode_combo.width() == options.csv_date_mode_combo.width()
+    assert options.output_mode_combo.geometry().right() < options.separation_button.x()
+    assert options.separation_button.geometry().right() == options.partes_check.geometry().right()
+    assert options.csv_date_mode_combo.geometry().right() < options.partes_check.x()
     assert options.partes_check.geometry().right() < options.partes_control.x()
     assert not options.partes_control.up_button.isEnabled()
     assert not options.partes_control.down_button.isEnabled()

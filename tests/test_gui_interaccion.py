@@ -45,19 +45,25 @@ def test_cambio_de_densidad_mide_las_filas_y_el_visor(escritorio):
             salida = ventana.export_options
             flota = salida.layout().itemAtPosition(2, 1).widget()
             for columna in (
-                (salida.separation_button, ventana.fleet_check),
-                (salida.output_mode_combo, ventana.view_button, flota),
-                (salida.partes_check, ventana.btn_web_reports),
-                (salida.csv_date_mode_combo, salida.partes_control, ventana.btn_airvault),
+                (salida.output_mode_combo, salida.csv_date_mode_combo, flota),
+                (salida.separation_button, ventana.btn_web_reports),
+                (ventana.view_button, salida.partes_control, ventana.btn_airvault),
             ):
                 assert len({(control.x(), control.width()) for control in columna}) == 1
+            assert salida.partes_check.geometry().right() == salida.separation_button.geometry().right()
+            assert salida.partes_control.x() - salida.partes_check.geometry().right() - 1 == salida.layout().horizontalSpacing()
+            assert salida.output_mode_combo.nextInFocusChain() is salida.separation_button
+            assert salida.separation_button.nextInFocusChain() is ventana.view_button
             if ventana._controls_columns == 2:
                 ventana._finish_resize_layout()
                 for divisor in (ventana.content_splitter, ventana.bottom_splitter):
                     assert abs(divisor.sizes()[0] - ventana._input_group.width()) <= 1
                 for izquierdo, derecho in (
                     (ventana.input_edit, ventana.export_options.output_mode_combo),
-                    (ventana.template_combo, ventana.view_button),
+                    (ventana.input_edit, salida.separation_button),
+                    (ventana.input_edit, ventana.view_button),
+                    (ventana.template_combo, salida.csv_date_mode_combo),
+                    (ventana.template_combo, salida.partes_control),
                     (ventana.estimate_label, ventana.btn_airvault),
                 ):
                     y = izquierdo.mapTo(ventana, izquierdo.rect().center()).y()
