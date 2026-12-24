@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.gui.main_window import MainWindow
 from app.gui.tokens import paleta
+from app.gui.widgets import BarraProgreso
 from app.models.schemas import PageResult, ValidationReport
 
 
@@ -41,6 +42,7 @@ def test_the_bar_shows_the_percentage_of_the_file():
         bar = window._file_rows[0]["bar"]
         window.show()
         QApplication.processEvents()
+        assert isinstance(bar, BarraProgreso)
         assert bar.height() == 20
         assert bar.isTextVisible()
         assert "%p" in bar.format()
@@ -56,6 +58,12 @@ def test_file_progress_is_one_aligned_surface():
     try:
         window.show()
         QApplication.processEvents()
+        filas = window._file_rows.values()
+        assert len({(f["bar"].x(), f["bar"].width()) for f in filas}) == 1
+        for fila in filas:
+            centro = fila["bar"].geometry().center().y()
+            for clave in ("name", "pages", "secs"):
+                assert abs(fila[clave].geometry().center().y() - centro) <= 1
         margins = window.times_pane.layout().contentsMargins()
         assert (
             margins.left(),

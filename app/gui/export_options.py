@@ -196,7 +196,7 @@ class ExportOptionsGroup(QGroupBox):
             grid.addWidget(self.separation_button, 0, 2)
             grid.addWidget(self.partes_check, 1, 0)
             grid.addWidget(self.partes_control, 1, 1)
-            grid.addWidget(fecha, 1, 2)
+            grid.addWidget(fecha, 1, 2, Qt.AlignmentFlag.AlignRight)
             grid.addWidget(self.csv_date_mode_combo, 1, 3)
 
         self.output_mode_combo.currentIndexChanged.connect(self._sync_parts)

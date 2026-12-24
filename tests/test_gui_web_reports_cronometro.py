@@ -40,6 +40,7 @@ def test_las_cifras_del_reloj_conservan_el_ancho_al_cambiar(app, tmp_path):
     ventana.show()
     app.processEvents()
     reloj = ventana.cronometro
+    assert ventana.progreso.geometry().center().y() == reloj.geometry().center().y()
     ancho = reloj.width()
     anchos_cifras = [valor.width() for valor in reloj.etiquetas.values()]
     reloj.actualizar(3600000, 3599999, 7199999)

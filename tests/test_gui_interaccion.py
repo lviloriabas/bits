@@ -51,6 +51,11 @@ def test_cambio_de_densidad_mide_las_filas_y_el_visor(escritorio):
                 (ventana.view_button, salida.csv_date_mode_combo, ventana.btn_airvault),
             ):
                 assert len({(control.x(), control.width()) for control in columna}) == 1
+            fecha = salida.layout().itemAtPosition(1, 2).widget()
+            assert fecha.buddy() is salida.csv_date_mode_combo
+            distancia = salida.csv_date_mode_combo.x() - fecha.geometry().right() - 1
+            assert distancia == salida.layout().horizontalSpacing()
+            assert ventana.progress.geometry().center().y() == ventana.time_summary.geometry().center().y()
             assert salida.partes_check.geometry().bottom() < ventana.fleet_check.y()
             espacio = salida.partes_control.x() - salida.partes_check.geometry().right() - 1
             assert espacio == salida.layout().horizontalSpacing()

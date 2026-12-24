@@ -945,21 +945,32 @@ class BarraProgreso(QProgressBar):
         # El porcentaje queda fuera del relleno, legible con cualquier acento.
         texto = self.text() if self.isTextVisible() else ""
         ancho = self.width()
+        centro = self.height() / 2
         if texto:
+            # Reservar el porcentaje completo evita que la pista cambie de
+            # ancho al pasar de 9 a 10 o a 100. La revisión incluye el libro.
+            fuente = self.fontMetrics()
+            reserva = self.format().replace("%p", "100")
+            ancho_texto = max(fuente.horizontalAdvance(reserva), fuente.horizontalAdvance(texto))
             pintor.setPen(QColor(c.PANE_TEXT if self.isEnabled() else c.TEXT_DISABLED))
-            pintor.drawText(self.rect(), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, texto)
-            ancho -= self.fontMetrics().horizontalAdvance("100%") + SPACE_S
+            pintor.drawText(
+                ancho - fuente.horizontalAdvance(texto),
+                round(centro + fuente.capHeight() / 2),
+                texto,
+            )
+            ancho -= ancho_texto + SPACE_S
         if ancho <= 0:
             return
-        pista = QRectF(0, (self.height() - SPACE_XS) / 2, ancho, SPACE_XS)
+        alto = min(SPACE_S, self.height() // 3, ancho)
+        radio = alto / 2
+        pista = QRectF(0, centro - radio, ancho, alto)
         pintor.setPen(Qt.PenStyle.NoPen)
         pintor.setBrush(QColor(c.STROKE_STRONG))
-        radio = SPACE_XS / 2
         pintor.drawRoundedRect(pista, radio, radio)
         animando = self._movimiento.state() == QVariantAnimation.State.Running
         avance = self._avance if animando else self._fraccion()
         if avance > 0:
-            pista.setWidth(min(ancho, max(SPACE_XS, ancho * avance)))
+            pista.setWidth(min(ancho, max(alto, ancho * avance)))
             pintor.setBrush(self.palette().highlight())
             pintor.drawRoundedRect(pista, radio, radio)
 

@@ -4,7 +4,7 @@ from PySide6.QtCore import QEvent, QRect, QSize, QSignalBlocker, Qt, QThreadPool
 from PySide6.QtGui import QIcon, QImage, QKeySequence, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QProgressBar, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QVBoxLayout,
 )
 
@@ -13,7 +13,7 @@ from app.gui.responsive import fit_to_screen
 from app.gui.theme import gestor_tema
 from app.gui.tokens import SPACE_M, SPACE_S, on_accent_text, paleta
 from app.gui.widgets import (
-    TABLE_RADIUS, ZoomableScrollArea, ZoomOverlay, style_pdf_surface, window_stylesheet,
+    BarraProgreso, TABLE_RADIUS, ZoomableScrollArea, ZoomOverlay, style_pdf_surface, window_stylesheet,
     zoom_overlay_qss,
 )
 
@@ -141,7 +141,7 @@ class RevisionCopiasDialog(QDialog):
         self.siguiente.clicked.connect(lambda: self._mover(1))
         self.atajos = QPushButton("Atajos")
         self.atajos.clicked.connect(self._mostrar_atajos)
-        self.progreso = QProgressBar()
+        self.progreso = BarraProgreso()
         self.progreso.setAccessibleName("Progreso de la revisión")
         self.progreso.setRange(0, len(casos))
         navegacion.addWidget(self.progreso, 1)
