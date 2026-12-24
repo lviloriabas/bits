@@ -45,6 +45,7 @@ def test_shipped_fleet_list_agrees_with_the_wwp_exceptions():
     """La lista que se distribuye y ``WWP_ONLY`` describen la misma flota."""
     fleet = load_fleet(Path(__file__).resolve().parents[1] / "fleet.json")
     assert len(fleet) > 100
+    assert {"HP-9823CMP", "HP-9824CMP"} <= set(fleet)
     wwp = {value[3:7] for value in fleet if value.endswith("WWP")}
     assert wwp == WWP_ONLY
 

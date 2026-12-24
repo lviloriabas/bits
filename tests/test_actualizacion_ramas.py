@@ -2,10 +2,12 @@
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from app.gui.actualizacion import ramas_disponibles, sincronizar_rama, traer_version_nueva
+from app.utils.fleet import load_fleet
 
 
 def git(raiz, *args):
@@ -40,6 +42,34 @@ def copias(tmp_path):
     git(copia, "config", "user.name", "Prueba")
     git(copia, "config", "user.email", "prueba@example.com")
     return fuente, copia
+
+
+@pytest.mark.parametrize("editada", [False, True])
+def test_actualizar_main_instala_la_flota_distribuida(copias, editada):
+    fuente, copia = copias
+    original = Path(__file__).resolve().parents[1] / "fleet.json"
+    publicada = fuente / "fleet.json"
+    local = copia / "fleet.json"
+    anterior = {"version": 1, "matriculas": ["HP-9822CMP"]}
+    publicada.write_text(json.dumps(anterior), encoding="utf-8")
+    git(fuente, "add", "fleet.json")
+    git(fuente, "commit", "-m", "Flota anterior")
+    git(fuente, "push")
+    git(copia, "pull", "--ff-only")
+    if editada:
+        anterior["matriculas"].append("HP-1234CMP")
+        local.write_text(json.dumps(anterior), encoding="utf-8")
+
+    publicada.write_bytes(original.read_bytes())
+    git(fuente, "commit", "-am", "Actualiza la flota")
+    git(fuente, "push")
+    ok, mensaje = traer_version_nueva(copia)
+
+    assert ok, mensaje
+    assert load_fleet(local) == load_fleet(original)
+    if editada:
+        respaldo = next((copia / "portable" / "actualizaciones").glob("*/archivos/fleet.json"))
+        assert json.loads(respaldo.read_text(encoding="utf-8")) == anterior
 
 
 def test_lista_y_cambia_ramas_con_barras(copias):
