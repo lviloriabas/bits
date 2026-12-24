@@ -73,7 +73,7 @@ class ExportOptionsGroup(QGroupBox):
         recordar(SALIDA, "formato", self.output_mode_combo)
         grid.addWidget(self.output_mode_combo, 0, 1)
         formato.setBuddy(self.output_mode_combo)
-        fecha = QLabel("Fecha:" if compact else "Fecha del CSV:")
+        fecha = QLabel("Fecha:" if compact else "Fecha de bitácora:")
         self.csv_date_mode_combo = QComboBox()
         # «Fin de mes» va primero porque es lo que se elige casi siempre: es
         # la fecha con la que se indexa, y el día exacto solo hace falta
