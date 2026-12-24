@@ -45,13 +45,16 @@ def test_cambio_de_densidad_mide_las_filas_y_el_visor(escritorio):
             salida = ventana.export_options
             flota = salida.layout().itemAtPosition(2, 1).widget()
             for columna in (
-                (salida.output_mode_combo, salida.csv_date_mode_combo, flota),
+                (salida.partes_check, ventana.fleet_check),
+                (salida.output_mode_combo, salida.partes_control, flota),
                 (salida.separation_button, ventana.btn_web_reports),
-                (ventana.view_button, salida.partes_control, ventana.btn_airvault),
+                (ventana.view_button, salida.csv_date_mode_combo, ventana.btn_airvault),
             ):
                 assert len({(control.x(), control.width()) for control in columna}) == 1
-            assert salida.partes_check.geometry().right() == salida.separation_button.geometry().right()
-            assert salida.partes_control.x() - salida.partes_check.geometry().right() - 1 == salida.layout().horizontalSpacing()
+            assert salida.partes_check.geometry().bottom() < ventana.fleet_check.y()
+            espacio = salida.partes_control.x() - salida.partes_check.geometry().right() - 1
+            assert espacio == salida.layout().horizontalSpacing()
+            assert ventana.view_button.nextInFocusChain() is salida.partes_check
             assert salida.output_mode_combo.nextInFocusChain() is salida.separation_button
             assert salida.separation_button.nextInFocusChain() is ventana.view_button
             if ventana._controls_columns == 2:

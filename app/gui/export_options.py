@@ -24,7 +24,7 @@ from app.airvault.config import (
     guardar_paginas_por_batch,
 )
 from app.gui.memoria import SALIDA, recordar
-from app.gui.tokens import SPACE_S, SPACE_XS
+from app.gui.tokens import CONTROL_PAD_H, SPACE_S, SPACE_XS
 from app.gui.widgets import (
     MultiSelectMenu,
     SpinBoxWithButtons,
@@ -182,14 +182,22 @@ class ExportOptionsGroup(QGroupBox):
                 ancho = max(combo.fontMetrics().horizontalAdvance(combo.itemText(i))
                             for i in range(combo.count()))
                 combo.setMinimumWidth(ancho + 44)
+            # Las flechas son externas. Qt reserva además el ancho de las
+            # internas y ensancha toda la columna de formato en pantallas pequeñas.
+            spin = self.partes_spin
+            spin.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            maximo = spin.textFromValue(spin.maximum()) + spin.suffix()
+            spin.setMinimumWidth(
+                spin.fontMetrics().horizontalAdvance(maximo) + 2 * CONTROL_PAD_H + SPACE_S
+            )
             for columna in range(1, 4):
                 grid.setColumnStretch(columna, 1)
             self.separation_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             grid.addWidget(self.separation_button, 0, 2)
-            grid.addWidget(fecha, 1, 0)
-            grid.addWidget(self.csv_date_mode_combo, 1, 1)
-            grid.addWidget(self.partes_check, 1, 2, Qt.AlignmentFlag.AlignRight)
-            grid.addWidget(self.partes_control, 1, 3)
+            grid.addWidget(self.partes_check, 1, 0)
+            grid.addWidget(self.partes_control, 1, 1)
+            grid.addWidget(fecha, 1, 2)
+            grid.addWidget(self.csv_date_mode_combo, 1, 3)
 
         self.output_mode_combo.currentIndexChanged.connect(self._sync_parts)
         self.partes_check.toggled.connect(self._sync_parts)
