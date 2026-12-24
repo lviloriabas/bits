@@ -6,11 +6,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QProgressBar
 
 from app.gui.main_window import MainWindow
 from app.gui.tokens import paleta
-from app.gui.widgets import BarraProgreso
 from app.models.schemas import PageResult, ValidationReport
 
 
@@ -42,7 +41,7 @@ def test_the_bar_shows_the_percentage_of_the_file():
         bar = window._file_rows[0]["bar"]
         window.show()
         QApplication.processEvents()
-        assert isinstance(bar, BarraProgreso)
+        assert type(bar) is QProgressBar
         assert bar.height() == 20
         assert bar.isTextVisible()
         assert "%p" in bar.format()

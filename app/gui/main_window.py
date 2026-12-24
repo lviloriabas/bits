@@ -58,6 +58,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -330,8 +331,14 @@ QLabel#fileProgressTitle {{
 QProgressBar#timeBar {{
     min-height: 18px;
     max-height: 18px;
+    background-color: {CONTROL_BG};
     font-size: {FONT_CAPTION_PT}pt;
     font-weight: {WEIGHT_STRONG};
+    color: {TEXT};
+    border-radius: 4px;
+}}
+QProgressBar#timeBar::chunk {{
+    border-radius: 3px;
 }}
 #filePages {{ color: {TEXT_SECONDARY}; }}
 QLabel#fileProgressEmpty {{
@@ -2197,13 +2204,16 @@ class MainWindow(QMainWindow):
         # fila empezaba la barra en un sitio distinto según lo largo que
         # fuera el nombre, y el panel dejaba de leerse como una tabla.
         name.setFixedWidth(self._density.name_column_width)
-        bar = BarraProgreso()
+        bar = QProgressBar()
         bar.setObjectName("timeBar")
+        # La barra de 14 px recortaba el texto y el porcentaje no llegaba a
+        # verse; con la altura de una línea cabe dentro de la propia barra.
         bar.setFixedHeight(20)
         bar.setMinimumWidth(_BAR_MIN_WIDTH)
         bar.setRange(0, 100)
         bar.setValue(0)
         bar.setTextVisible(True)
+        # RAE: espacio entre la cifra y el signo. La hoja ya lo centra.
         bar.setFormat("%p %")
         pages = QLabel("–")
         pages.setObjectName("filePages")
